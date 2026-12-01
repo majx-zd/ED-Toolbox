@@ -450,7 +450,7 @@ namespace EDToolbox
 
             tweenTargetFrom = target;
             tweenFrom = dist;
-            tweenTo = Math.Max(5, d);
+            tweenTo = Math.Max(0.5, d);
             tweenT = 0;
             pendingTarget = t;
             EnsureTimer();
@@ -536,7 +536,9 @@ namespace EDToolbox
             var pt = e.GetCurrentPoint(this);
             dragFrom = last = pt.Position;
             dragged = false;
-            panning = pt.Properties.IsRightButtonPressed || pt.Properties.IsMiddleButtonPressed || (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            // left drag = move the map, right (or middle, or Shift + left) drag = rotate
+            leftClick = pt.Properties.IsLeftButtonPressed;
+            panning = leftClick && (e.KeyModifiers & KeyModifiers.Shift) == 0;
             e.Pointer.Capture(this);
             Focus();
             if (e.ClickCount == 2 && pt.Properties.IsLeftButtonPressed)
@@ -562,7 +564,7 @@ namespace EDToolbox
                     if (panning)
                     {
                         // move the target in the camera plane
-                        var k = dist / focal;
+                        var k = dist / focal * renderScale;
                         var inv = camRot.T;
                         var right = inv.Apply(new Vec3(1, 0, 0));
                         var up = inv.Apply(new Vec3(0, 1, 0));
@@ -595,7 +597,7 @@ namespace EDToolbox
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
-            if (dragFrom.HasValue && !dragged && !panning)
+            if (dragFrom.HasValue && !dragged && leftClick)
             {
                 var hit = HitTest(e.GetPosition(this));
                 if (hit != null) Select(hit);
@@ -606,12 +608,54 @@ namespace EDToolbox
             InvalidateVisual();
         }
 
+        private bool leftClick;
+
+        /// <summary>Zooms towards what is under the pointer (a body there, else the point at the target's depth).</summary>
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
             tweenTo = -1;
-            dist = Math.Max(4, Math.Min(2e6, dist * Math.Pow(1.18, -e.Delta.Y)));
+            yawGoal = null;
+            var p = e.GetPosition(this);
+            var f = Math.Pow(1.2, -e.Delta.Y);
+            var minDist = MinDistance();
+            var newDist = Math.Max(minDist, Math.Min(2e6, dist * f));
+            f = newDist / dist;
+            if (focal > 0 && Math.Abs(f - 1) > 1e-9)
+            {
+                var hit = HitTest(p);
+                Vec3 under;
+                if (hit != null && hit.IsBody) under = hit.Pos;
+                else
+                {
+                    var k = dist / focal * renderScale;
+                    var inv = camRot.T;
+                    var right = inv.Apply(new Vec3(1, 0, 0));
+                    var up = inv.Apply(new Vec3(0, 1, 0));
+                    under = target + right * ((p.X - Bounds.Width / 2) * k) - up * ((p.Y - Bounds.Height / 2) * k);
+                }
+
+                // keep the point under the pointer where it is on screen
+                if (Focused != null && hit != Focused) Focused = null;
+                target = under + (target - under) * f;
+                dist = newDist;
+            }
+
             InvalidateVisual();
             e.Handled = true;
+        }
+
+        /// <summary>How close the camera may get: just above the surface of the nearest body.</summary>
+        private double MinDistance()
+        {
+            var nearest = 0.3;
+            foreach (var it in Items)
+            {
+                if (!it.IsBody || !it.Visible) continue;
+                var d = (it.Pos - target).Length;
+                if (d < it.Radius * 1.05) nearest = Math.Max(nearest, it.Radius * 1.08 - d);
+            }
+
+            return nearest;
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -722,7 +766,7 @@ namespace EDToolbox
             {
                 it.Visible = it.Kind != OrreryKind.Barycentre && Filter(it);
                 it.Cam = ToCam(it.Pos);
-                it.OnScreen = it.Cam.Z > 0.5;
+                it.OnScreen = it.Cam.Z > 0.05;
                 if (it.OnScreen)
                 {
                     var s = Project(it.Cam);
@@ -733,7 +777,7 @@ namespace EDToolbox
             }
 
             Background();
-            var bodies = Items.Where(i => i.Visible && i.IsBody && i.Cam.Z > i.Radius * 1.02).OrderByDescending(i => i.Cam.Z).ToList();
+            var bodies = Items.Where(i => i.Visible && i.IsBody && i.Cam.Length > i.Radius * 1.001).OrderByDescending(i => i.Cam.Z).ToList();
             foreach (var b in bodies) Sphere(b);
             foreach (var b in bodies.Where(b => b.Body.Rings.Any(r => !r.IsBelt))) Rings(b);
             if (ShowOrbits)
@@ -812,17 +856,21 @@ namespace EDToolbox
             var c = it.Cam;
             var R = it.Radius;
             var sc = Project(c);
-            var sr = focal * R / Math.Sqrt(Math.Max(1e-6, c.Z * c.Z - R * R)) + 1;
+            // very close (centre near or behind the screen plane): scan the whole screen, the ray test does the rest
+            var near = c.Z <= R * 1.05;
+            var sr = near ? double.MaxValue : focal * R / Math.Sqrt(Math.Max(1e-6, c.Z * c.Z - R * R)) + 1;
             if (sr < 0.6)
             {
                 Dot(sc, it);
                 return;
             }
 
-            int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
-            int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
+            int x0 = near ? 0 : Math.Max(0, (int)(sc.X - sr)), x1 = near ? bw - 1 : Math.Min(bw - 1, (int)(sc.X + sr) + 1);
+            int y0 = near ? 0 : Math.Max(0, (int)(sc.Y - sr)), y1 = near ? bh - 1 : Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
             if (x0 > x1 || y0 > y1) return;
-            var tex = BodyTextures.For(it.Body);
+            // close up: a 4× sharper texture (made in the background) and smooth sampling
+            var tex = sr > 160 ? BodyTextures.Detailed(it.Body, () => Avalonia.Threading.Dispatcher.UIThread.Post(InvalidateVisual)) : BodyTextures.For(it.Body);
+            var smooth = sr > 90;
             // camera → body: undo the y flip, the camera rotation, then the body's tilt and spin
             var toBody = BodyFrame(it.Body).T * camRot.T * FlipY;
             var star = it.Kind == OrreryKind.Star;
@@ -861,7 +909,7 @@ namespace EDToolbox
                     var nb = toBody.Apply(n);
                     var lon = Math.Atan2(nb.Z, nb.X);
                     var lat = Math.Asin(Math.Max(-1, Math.Min(1, nb.Y)));
-                    var texel = tex.Sample(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI);
+                    var texel = smooth ? tex.SampleSmooth(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI) : tex.Sample(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI);
                     var r = ((texel >> 16) & 255) / 255.0;
                     var g = ((texel >> 8) & 255) / 255.0;
                     var b = (texel & 255) / 255.0;
@@ -916,7 +964,13 @@ namespace EDToolbox
             var sr = focal * outer / Math.Max(0.5, c.Z - outer) + 2;
             int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
             int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
-            if (c.Z - outer < 0.5) return;
+            if (c.Z - outer < 0.5)
+            {
+                x0 = 0;
+                y0 = 0;
+                x1 = bw - 1;
+                y1 = bh - 1;
+            }
             var nc = axis.Dot(c);
             var seed = (int)(BodyTextures.StableHash(it.Name) % 1000);
             var lightItem = LightFor(it);
@@ -976,7 +1030,7 @@ namespace EDToolbox
 
         private void Line(Vec3 a, Vec3 b, (double r, double g, double b) col, double alpha)
         {
-            if (a.Z < 0.5 || b.Z < 0.5) return;
+            if (a.Z < 0.05 || b.Z < 0.05) return;
             var pa = Project(a);
             var pb = Project(b);
             var dx = pb.X - pa.X;
@@ -1048,6 +1102,15 @@ namespace EDToolbox
             return zb[y * bw + x] < it.Cam.Z - 0.3;
         }
 
+        /// <summary>A body whose centre is hidden behind another body.</summary>
+        private bool BehindSomething(OrreryItem it)
+        {
+            var x = (int)(it.Screen.X * renderScale);
+            var y = (int)(it.Screen.Y * renderScale);
+            if (x < 0 || y < 0 || x >= bw || y >= bh) return false;
+            return zb[y * bw + x] < it.Cam.Z - it.Radius * 1.1;
+        }
+
         private void Overlay(DrawingContext ctx)
         {
             labelRects.Clear();
@@ -1092,7 +1155,7 @@ namespace EDToolbox
             // selection / hover / focus rings
             void Ring(OrreryItem it, IBrush b, double thick)
             {
-                if (it == null || !it.OnScreen) return;
+                if (it == null || !it.OnScreen || it.ScreenRadius > 260) return;
                 var r = Math.Max(it.ScreenRadius + 5, it.IsStation ? 8 : 9);
                 ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
             }
@@ -1113,7 +1176,7 @@ namespace EDToolbox
 
             foreach (var it in candidates)
             {
-                if (!it.OnScreen || (it.IsStation && Occluded(it) && it != Selected)) continue;
+                if (!it.OnScreen || (it.IsStation && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
                 var name = SystemLayoutParser.ShortName(it.Name, Layout?.Name);
                 if (string.IsNullOrEmpty(name)) name = it.Name;
                 var ls = it.DistanceLs;
@@ -1140,7 +1203,7 @@ namespace EDToolbox
             var light = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF));
             var when = Charts.Text($"{SimTime.ToLocalTime():d MMM yyyy HH:mm}" + (DaysPerSecond != 0 ? $"   ·   ×{Speed(DaysPerSecond)}" : ""), 11, light);
             ctx.DrawText(when, new Point(14, Bounds.Height - 24));
-            var help = Charts.Text("drag: rotate   ·   right drag: pan   ·   wheel: zoom   ·   double click: focus   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
+            var help = Charts.Text("left drag: move   ·   right drag: rotate   ·   wheel: zoom at the pointer   ·   double click: fly to   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
             ctx.DrawText(help, new Point(Bounds.Width - help.Width - 14, Bounds.Height - 24));
         }
 

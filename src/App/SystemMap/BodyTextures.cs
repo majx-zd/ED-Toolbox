@@ -20,6 +20,34 @@ namespace EDToolbox
             else if (y >= H) y = H - 1;
             return Px[y * W + x];
         }
+
+        /// <summary>Bilinear sample (close-ups).</summary>
+        public uint SampleSmooth(double u, double v)
+        {
+            var fx = u * W - 0.5;
+            var fy = v * H - 0.5;
+            var x0 = (int)Math.Floor(fx);
+            var y0 = (int)Math.Floor(fy);
+            var tx = fx - x0;
+            var ty = fy - y0;
+            int X(int x)
+            {
+                x %= W;
+                return x < 0 ? x + W : x;
+            }
+
+            int Y(int y) => y < 0 ? 0 : y >= H ? H - 1 : y;
+            uint a = Px[Y(y0) * W + X(x0)], b = Px[Y(y0) * W + X(x0 + 1)], c = Px[Y(y0 + 1) * W + X(x0)], d = Px[Y(y0 + 1) * W + X(x0 + 1)];
+            uint Ch(int shift)
+            {
+                double ca = (a >> shift) & 255, cb = (b >> shift) & 255, cc = (c >> shift) & 255, cd = (d >> shift) & 255;
+                var top = ca + (cb - ca) * tx;
+                var bottom = cc + (cd - cc) * tx;
+                return (uint)(top + (bottom - top) * ty) & 255;
+            }
+
+            return 0xFF000000u | (Ch(16) << 16) | (Ch(8) << 8) | Ch(0);
+        }
     }
 
     /// <summary>
@@ -30,9 +58,44 @@ namespace EDToolbox
     {
         private static readonly Dictionary<string, BodyTexture> cache = new Dictionary<string, BodyTexture>();
 
+        private static readonly Dictionary<string, BodyTexture> detailed = new Dictionary<string, BodyTexture>();
+        private static readonly HashSet<string> making = new HashSet<string>();
+
+        /// <summary>
+        /// The sharp version (4× the texels) for close-ups. Made on a background thread the first time: until then the
+        /// normal texture is returned and <paramref name="ready"/> is called once the sharp one exists.
+        /// </summary>
+        public static BodyTexture Detailed(LayoutBody b, Action ready)
+        {
+            var key = Key(b);
+            lock (cache)
+            {
+                if (detailed.TryGetValue(key, out var t)) return t;
+                if (making.Add(key))
+                {
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        var hi = Make(b, 2);
+                        lock (cache)
+                        {
+                            if (detailed.Count > 24) detailed.Clear();
+                            detailed[key] = hi;
+                            making.Remove(key);
+                        }
+
+                        ready?.Invoke();
+                    });
+                }
+            }
+
+            return For(b);
+        }
+
+        private static string Key(LayoutBody b) => (b.Name ?? "") + "|" + (b.SubType ?? "") + "|" + (b.Atmosphere ?? "");
+
         public static BodyTexture For(LayoutBody b)
         {
-            var key = (b.Name ?? "") + "|" + (b.SubType ?? "") + "|" + (b.Atmosphere ?? "");
+            var key = Key(b);
             lock (cache)
             {
                 if (cache.TryGetValue(key, out var t)) return t;
@@ -159,15 +222,15 @@ namespace EDToolbox
 
         // ------------------------------------------------------------------ generators
 
-        private static BodyTexture Make(LayoutBody b)
+        private static BodyTexture Make(LayoutBody b, int scale = 1)
         {
             var seed = (int)(StableHash(b.Name ?? "x") % 100000);
             var st = (b.SubType ?? "").ToLowerInvariant();
-            var w = b.IsStar ? 256 : 384;
+            var w = scale > 1 ? (b.IsStar ? 512 : 1024) : (b.IsStar ? 256 : 384);
             var h = w / 2;
             var tex = new BodyTexture { W = w, H = h, Px = new uint[w * h] };
             Func<double, double, double, double, C> paint = Pick(b, st, seed);
-            for (var y = 0; y < h; y++)
+            System.Threading.Tasks.Parallel.For(0, h, y =>
             {
                 var lat = Math.PI / 2 - (y + 0.5) / h * Math.PI;
                 var cl = Math.Cos(lat);
@@ -179,7 +242,8 @@ namespace EDToolbox
                     var pz = cl * Math.Sin(lon);
                     tex.Px[y * w + x] = paint(px, sy, pz, lat).Pack();
                 }
-            }
+            });
+
 
             return tex;
         }

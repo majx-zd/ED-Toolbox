@@ -5,7 +5,7 @@ All notable changes to ED Toolbox 2. Newest first.
 ## Unreleased
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.
-  - Turn it, zoom, pan, double click to fly to a body and its moons; run time forward to watch the orbits.
+  - Left drag moves the map, right drag rotates, the wheel zooms where the pointer is, right down to a body's surface (sharper textures close up); double click to fly to a body and its moons; run time forward to watch the orbits.
   - Planets and stars have their own drawn textures (gas giant bands, oceans and continents, ice, craters, star spots), lit by their star.
   - Orbits use the real orbital elements from Spansh or your journal (Scan / ScanBaryCentre), moved to the current time; distances are compressed so everything fits.
   - Filters: stars, planets, moons, stations, settlements, carriers; landable, bio, geo, rings, valuable, terraformable. A list of every location sorted by distance, and details of the selected one.
