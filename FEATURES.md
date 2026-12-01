@@ -61,7 +61,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - Guardian sites
 
 ## Colonisation
-- **System planner** (inspired by Raven Colonial): tier points, facility effects and the commodities you need
+- **System planner** (inspired by Raven Colonial): the system as a tree with drawn star, planet and facility icons, body features, facility slots, estimated port economies, build order with tier points, system effects, unlocks and the commodities you need
 - **Haul lists** you can tick off, name and save, with "Shopping list +"
 - **Shared haul lists:** squadron members edit the same list at once through a shared folder
 - **Construction tracking**

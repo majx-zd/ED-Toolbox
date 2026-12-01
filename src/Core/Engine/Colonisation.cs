@@ -39,7 +39,16 @@ namespace EDEngineer.Outfitting.Engine
         public bool IsPort;               // Coriolis / Asteroid / Orbis / Ocellus / Dodec / large surface port / outposts: can be the primary port
         public string PortClass;          // "T2" or "T3" for escalating ports
         public SiteEffects Effects;
+        public string Class;              // starport / outpost / installation / settlement / hub (Raven Colonial's build classes)
+        public bool Orbital = true;
+        public string Inf;                // economy it gives the system: agriculture, extraction, hightech, industrial, military, refinery, tourism, service, colony, none
+        public string Fixed;              // specialised port economy (e.g. asteroid base: extraction)
+        public string PreReq;             // satellite, comms, settlementAgr, … (see Colonisation.PreReqName)
+        public List<string> SubTypes = new List<string>();
         public int Total => Cargo.Values.Sum();
+        /// <summary>Can be the strongest port of a body (and take strong links): starports and outposts.</summary>
+        public bool ReceivesLinks => Class == "starport" || Class == "outpost";
+        public bool Is(string subType) => !string.IsNullOrEmpty(subType) && SubTypes.Any(x => subType.StartsWith(x, StringComparison.OrdinalIgnoreCase));
         public bool Surface => Location == "surface";
         public override string ToString() => Name;
     }
@@ -67,8 +76,9 @@ namespace EDEngineer.Outfitting.Engine
         public static SiteType Find(string buildType)
         {
             if (string.IsNullOrEmpty(buildType)) return null;
-            var b = buildType.ToLowerInvariant();
-            return Types.FirstOrDefault(t => t.BuildType == b) ?? Types.FirstOrDefault(t => t.Layouts.Any(l => l.ToLowerInvariant() == b));
+            var b = buildType.Replace(" (primary)", "").Trim().ToLowerInvariant();
+            return Types.FirstOrDefault(t => t.BuildType == b) ?? Types.FirstOrDefault(t => t.Layouts.Any(l => l.ToLowerInvariant() == b))
+                ?? Types.FirstOrDefault(t => t.SubTypes.Contains(b)) ?? (b.Length > 1 ? Types.FirstOrDefault(t => t.SubTypes.Contains(b.Substring(0, b.Length - 1))) : null);
         }
 
         // construction points, pads and economies (community tables: aetherwave.co colonisation reference, ED wiki, Frontier forums)
@@ -133,7 +143,126 @@ namespace EDEngineer.Outfitting.Engine
             }
 
             t.Effects = KnownEffects(t.Name);
+            ApplyReference(t);
             return t;
+        }
+
+        // ------------------------------------------------------------------ reference table (Raven Colonial, GPL-3.0)
+
+        private static List<JObject> reference;
+
+        private static List<JObject> Reference
+        {
+            get
+            {
+                if (reference != null) return reference;
+                try
+                {
+                    using var s = typeof(Colonisation).Assembly.GetManifestResourceStream("EDEngineer.Outfitting.Resources.colonisationSites.json");
+                    using var r = new StreamReader(s);
+                    reference = JArray.Parse(r.ReadToEnd()).OfType<JObject>().ToList();
+                }
+                catch
+                {
+                    reference = new List<JObject>();
+                }
+
+                return reference;
+            }
+        }
+
+        /// <summary>
+        /// Tier points, system effects, economy, pad and prerequisite for every facility, from Raven Colonial's site table
+        /// (njthomson/RavenColonialWeb, src/site-data.ts). Replaces the partial guesses above wherever it has the facility.
+        /// </summary>
+        private static void ApplyReference(SiteType t)
+        {
+            var keys = new[] { t.BuildType }.Concat(t.Layouts).Where(k => !string.IsNullOrEmpty(k)).Select(k => k.ToLowerInvariant()).ToList();
+            var o = Reference.FirstOrDefault(x => (x["subTypes"] as JArray)?.Any(st => keys.Contains(((string)st).ToLowerInvariant())) == true);
+            if (o == null) return;
+            t.SubTypes = (o["subTypes"] as JArray).Select(x => (string)x).ToList();
+            foreach (var k in keys.Where(k => !t.SubTypes.Contains(k))) t.SubTypes.Add(k);
+            t.Class = (string)o["cls"];
+            t.Tier = (int?)o["tier"] ?? t.Tier;
+            t.Orbital = (bool?)o["orbital"] ?? true;
+            t.Inf = (string)o["inf"];
+            t.Fixed = (string)o["fixed"];
+            t.PreReq = (string)o["preReq"];
+            t.Requires = t.PreReq != null ? PreReqName(t.PreReq) : null;
+            var pad = (string)o["pad"];
+            t.Pad = pad == "large" ? "L" : pad == "medium" ? "M" : pad == "small" ? "S" : null;
+            t.CostT2 = t.CostT3 = t.RewardT2 = t.RewardT3 = 0;
+            int needTier = (int?)o["needs"]?["tier"] ?? 0, need = (int?)o["needs"]?["count"] ?? 0, giveTier = (int?)o["gives"]?["tier"] ?? 0, give = (int?)o["gives"]?["count"] ?? 0;
+            if (needTier == 2) t.CostT2 = need;
+            if (needTier == 3) t.CostT3 = need;
+            if (giveTier == 2) t.RewardT2 = give;
+            if (giveTier == 3) t.RewardT3 = give;
+            t.IsPort = t.ReceivesLinks;
+            t.PortClass = t.Class == "starport" ? (t.Tier == 3 ? "T3" : "T2") : null;
+            t.Economy = EconomyName(t.Fixed ?? t.Inf);
+            if (o["effects"] is JObject e)
+                t.Effects = new SiteEffects((int?)e["pop"] ?? 0, (int?)e["mpop"] ?? 0, (int?)e["sec"] ?? 0, (int?)e["tech"] ?? 0, (int?)e["wealth"] ?? 0, (int?)e["sol"] ?? 0, (int?)e["dev"] ?? 0);
+        }
+
+        public static readonly string[] Economies = { "agriculture", "extraction", "hightech", "industrial", "military", "refinery", "terraforming", "tourism", "service" };
+
+        public static string EconomyName(string key)
+        {
+            switch (key)
+            {
+                case "agriculture": return "Agriculture";
+                case "extraction": return "Extraction";
+                case "hightech": return "High Tech";
+                case "industrial": return "Industrial";
+                case "military": return "Military";
+                case "refinery": return "Refinery";
+                case "terraforming": return "Terraforming";
+                case "tourism": return "Tourism";
+                case "service": return "Service";
+                case "colony": return "Colony";
+                default: return null;
+            }
+        }
+
+        public static string PreReqName(string key)
+        {
+            switch (key)
+            {
+                case "satellite": return "Satellite Installation";
+                case "comms": return "Communication Installation";
+                case "settlementAgr": return "Agriculture Settlement";
+                case "installationAgr": return "Space Farm";
+                case "installationMil": return "Military Installation";
+                case "outpostMining": return "Mining/Industrial Installation";
+                case "relay": return "Relay Installation";
+                case "settlementBio": return "Bio Settlement";
+                case "settlementTourist": return "Tourist Settlement";
+                case "settlementMilitary": return "Military Settlement";
+                case "settlementExtraction": return "Mining Settlement";
+                default: return key;
+            }
+        }
+
+        /// <summary>Does this facility satisfy a prerequisite (e.g. a satellite for tourist settlements)?</summary>
+        public static bool Satisfies(SiteType t, string preReq)
+        {
+            if (t == null || preReq == null) return false;
+            var n = t.Name ?? "";
+            switch (preReq)
+            {
+                case "satellite": return t.Is("hermes");
+                case "comms": return t.Is("pistis");
+                case "settlementAgr": return t.Class == "settlement" && t.Inf == "agriculture";
+                case "installationAgr": return t.Is("demeter");
+                case "installationMil": return t.Is("vacuna");
+                case "outpostMining": return t.Is("euthenia");
+                case "relay": return t.Is("enodia");
+                case "settlementBio": return t.Class == "settlement" && t.Inf == "hightech";
+                case "settlementTourist": return t.Class == "settlement" && t.Inf == "tourism";
+                case "settlementMilitary": return t.Class == "settlement" && t.Inf == "military";
+                case "settlementExtraction": return t.Class == "settlement" && t.Inf == "extraction";
+                default: return false;
+            }
         }
 
         /// <summary>System effects where a community table publishes numbers (aetherwave.co colonisation reference).</summary>
@@ -154,12 +283,15 @@ namespace EDEngineer.Outfitting.Engine
             }
         }
 
-        /// <summary>Points a port costs given how many of its class are already planned (the primary port is free).</summary>
-        public static (int t2, int t3) PortCost(SiteType t, int earlierSameClass)
+        /// <summary>
+        /// Points a starport costs. Tier 2 and tier 3 starports share one counter (Raven Colonial's model): after the
+        /// primary port, the first two cost their base (T2: 3, T3: 6); from the third on a T3 costs base × (n+1) and a
+        /// T2 costs base + ⌊base × 0.75 × n⌋, where n counts the extra starports.
+        /// </summary>
+        public static int StarportCost(int tier, int baseCost, int extra)
         {
-            if (t.PortClass == "T2") return (earlierSameClass < 2 ? 3 : 3 + 2 * (earlierSameClass - 1), 0);
-            if (t.PortClass == "T3") return (0, earlierSameClass < 2 ? 6 : 6 * earlierSameClass);
-            return (t.CostT2, t.CostT3);
+            if (extra <= 0) return baseCost;
+            return tier == 3 ? baseCost + baseCost * extra : baseCost + (int)Math.Truncate(baseCost * 0.75 * extra);
         }
 
         public static string CommodityName(string key) => Pretty(key) ?? LiveJournal.CommodityName(key);
@@ -199,6 +331,18 @@ namespace EDEngineer.Outfitting.Engine
             public long? MarketId;
         }
 
+        public class RavenBody
+        {
+            public int Num;
+            public string Name;
+            public string Type;          // bh ns wd st aw elw gg hmc ib mrb rb ri wg ww ac bc un
+            public string SubType;
+            public double DistLs;
+            public double Radius, Gravity, Temp;
+            public List<int> Parents = new List<int>();
+            public List<string> Features = new List<string>();
+        }
+
         public class SystemPlan
         {
             public string System;
@@ -206,6 +350,12 @@ namespace EDEngineer.Outfitting.Engine
             public string Architect;
             public DateTime Saved;
             public List<PlannedSite> Sites = new List<PlannedSite>();
+            /// <summary>Known facility slots per body id: [orbital, surface], -1 = unknown.</summary>
+            public Dictionary<int, int[]> Slots = new Dictionary<int, int[]>();
+            /// <summary>System reserve level (pristine / major / common / low / depleted): affects extraction, industry and refinery.</summary>
+            public string ReserveLevel;
+            /// <summary>Bodies from Raven Colonial, used for the tree when Spansh doesn't know the system.</summary>
+            public List<RavenBody> Bodies = new List<RavenBody>();
         }
 
         private static string Folder => Path.Combine(BuildStore.Folder, "colonisation");
@@ -302,16 +452,47 @@ namespace EDEngineer.Outfitting.Engine
             using var res = await http.SendAsync(req, token);
             if (!res.IsSuccessStatusCode) return null;
             var o = JObject.Parse(await res.Content.ReadAsStringAsync());
-            var bodies = (o["bodies"] as JArray ?? new JArray()).OfType<JObject>().ToDictionary(b => (int?)b["num"] ?? -1, b => (string)b["name"]);
-            var plan = new SystemPlan { System = (string)o["name"] ?? system, Address = (long?)o["id64"] ?? 0, Architect = (string)o["architect"] };
+            var bodyArr = (o["bodies"] as JArray ?? new JArray()).OfType<JObject>().ToList();
+            var bodies = new Dictionary<int, string>();
+            var plan = new SystemPlan { System = (string)o["name"] ?? system, Address = (long?)o["id64"] ?? 0, Architect = (string)o["architect"], ReserveLevel = (string)o["reserveLevel"] };
+            foreach (var b in bodyArr)
+            {
+                var rb = new RavenBody
+                {
+                    Num = (int?)b["num"] ?? -1, Name = (string)b["name"], Type = (string)b["type"], SubType = (string)b["subType"], DistLs = (double?)b["distLS"] ?? 0,
+                    Radius = (double?)b["radius"] ?? -1, Gravity = (double?)b["gravity"] ?? -1, Temp = (double?)b["temp"] ?? -1,
+                    Parents = (b["parents"] as JArray)?.Select(x => (int?)x ?? -1).ToList() ?? new List<int>(),
+                    Features = (b["features"] as JArray)?.Select(x => (string)x).ToList() ?? new List<string>()
+                };
+                bodies[rb.Num] = rb.Name;
+                if (rb.Type != "bc") plan.Bodies.Add(rb);
+            }
+
+            if (o["slots"] is JObject slots)
+                foreach (var p in slots.Properties())
+                    if (int.TryParse(p.Name, out var num) && p.Value is JArray a && a.Count >= 2)
+                        plan.Slots[num] = new[] { (int?)a[0] ?? -1, (int?)a[1] ?? -1 };
+
+            // Raven Colonial keeps the sites in build order: the first one is the primary port
             foreach (var s in (o["sites"] as JArray ?? new JArray()).OfType<JObject>())
             {
                 var num = (int?)s["bodyNum"] ?? -1;
+                var status = (string)s["status"] ?? "plan";
+                if (status == "demolish") continue;
                 plan.Sites.Add(new PlannedSite
                 {
                     Id = (string)s["id"] ?? Guid.NewGuid().ToString("N").Substring(0, 8), Name = (string)s["name"], BodyId = num, Body = bodies.TryGetValue(num, out var bn) ? bn : null,
-                    BuildType = (string)s["buildType"], Status = (string)s["status"] ?? "plan", MarketId = (long?)s["marketId"]
+                    BuildType = (string)s["buildType"], Status = status, MarketId = (long?)s["marketId"]
                 });
+            }
+
+            var primaryId = (string)o["primaryPortId"];
+            var primary = plan.Sites.FirstOrDefault(x => x.Id == primaryId) ?? plan.Sites.FirstOrDefault();
+            if (primary != null && Find(primary.BuildType)?.IsPort == true)
+            {
+                primary.Primary = true;
+                plan.Sites.Remove(primary);
+                plan.Sites.Insert(0, primary);
             }
 
             return plan;
