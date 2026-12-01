@@ -210,6 +210,7 @@ namespace EDToolbox
                 });
             }
             SharedSync.Instance.Start();
+            Friends.Instance.Start();
             try
             {
                 InaraClient.Instance.Start();
