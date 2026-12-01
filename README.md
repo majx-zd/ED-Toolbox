@@ -130,6 +130,16 @@ Found a bug or have an idea? Open an **[issue](../../issues)**. Please include y
 
 ## Credits
 
+### Contributors and testers
+
+Thanks to the commanders who helped build and test ED Toolbox:
+
+- **CMDR Cro Punisher**
+- **CMDR MateMistic**
+- **CMDR Ra'cci**
+
+### Data and projects
+
 - **EDEngineer**: the original project this grew from.
 - **EDHM** by psychicEgg and **EDHM-UI** by Blue Mystic: HUD mod and theme format (template data, GPL-3.0).
 - **SrvSurvey**: colonisation cost data (GPL-3.0).
