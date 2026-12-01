@@ -5,7 +5,7 @@ It covers engineering, outfitting, exploration, colonisation, Powerplay, carrier
 
 ED Toolbox 2 is a full rewrite of my EDEngineer mod, built with Avalonia and .NET 8.
 
-![Overview](docs/screenshots/overview.png)
+![ED Toolbox 2, Colonisation tab](docs/screenshots/colonisation.png)
 
 ---
 
