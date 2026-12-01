@@ -12,6 +12,18 @@ All notable changes to ED Toolbox 2. Newest first.
   - Opened for your own system, it follows your jumps.
 - **New: Titans layer** on the Galaxy map: the eight Thargoid Titans, where they arrived and when they were destroyed.
 - **New: Thargoid war layer** on the Galaxy map: systems in Alert / Invasion / Controlled / Titan / Recovery, from your journals and from Spansh ("Load war states here").
+- **Colonisation → System planner, rebuilt like Raven Colonial**:
+  - The system as a real tree: stars, planets, moons, rings and belts joined by tree lines, with collapse / expand and "only bodies with facilities".
+  - Drawn icons for every star class (incl. black holes, neutron stars, white dwarfs), planet type (gas giants, Earth-like, water, ammonia, icy, rocky, metal-rich…), rings, and each facility kind (Coriolis, Orbis, Ocellus, Dodec, asteroid base, outposts, installations, surface ports, settlements, hubs).
+  - Body features as icons: landable, atmosphere, bio / geo signals, volcanism, rings, terraformable, tidally locked.
+  - Facility slots per body (orbital / surface, used of available; surface estimated from the body, click to set the real number).
+  - The economy a colony port on each body starts with, and an estimated economy for every port and settlement (body, strong and weak links, reserves) with a "why" breakdown.
+  - Build order: move sites up and down, the first port is the free primary, running T2 / T3 points after each step, warnings for steps without enough points or a missing prerequisite (e.g. tourist settlements need a satellite).
+  - Unlocks list (hubs, tourist / military / research installations, shipyards, Vista Genomics…).
+  - **Cost to buy**: what the goods still to haul cost (total, after what you already carry, per commodity and per facility), at galactic average prices learnt from every market you open in game; hover a commodity for the cheapest price you have seen and where.
+  - Raven Colonial import keeps the build order, primary port, slots and reserve level, and shows Raven Colonial's bodies when Spansh doesn't know the system.
+- 🐞 Planner numbers: tier points, effects and economies for every facility now come from Raven Colonial's table (several settlements and installations had wrong points, and most had no effects). Extra starports now share one cost counter for T2 and T3, like the game.
+- 🐞 README screenshot was missing.
 - **Credits** in Settings: CMDR Cro Punisher, CMDR MateMistic and CMDR Ra'cci as contributors and testers.
 
 ## 2.2.40

@@ -107,6 +107,7 @@ namespace EDEngineer.Outfitting.Engine
                     Items = MarketItem.ParseList(j["Items"] as JArray)
                 };
                 Saw(m.Items.Select(i => i.Name));
+                CommodityPrices.Learn(j["Items"] as JArray, m.Station, m.System);
                 lock (Sync)
                 {
                     fileTime = write;
