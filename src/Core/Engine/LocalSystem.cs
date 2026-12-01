@@ -111,6 +111,14 @@ namespace EDEngineer.Outfitting.Engine
         private readonly Dictionary<string, long> bondVouchers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, PowerSystem> powerSeen = new Dictionary<string, PowerSystem>(StringComparer.OrdinalIgnoreCase);
 
+        private readonly Dictionary<string, PowerSystem> thargoidSeen = new Dictionary<string, PowerSystem>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Thargoid war state of systems you jumped to (latest visit; State = journal CurrentState, Power unused).</summary>
+        public List<PowerSystem> ThargoidSystemsSeen()
+        {
+            lock (Sync) return thargoidSeen.Values.ToList();
+        }
+
         /// <summary>Powerplay state of every system you jumped to (latest visit), from the journals.</summary>
         public List<PowerSystem> PowerSystemsSeen()
         {
@@ -200,7 +208,13 @@ namespace EDEngineer.Outfitting.Engine
                         Current = Parse(e, time);
                         foreach (var f in Current.Factions.Where(f => f.MyReputation.HasValue)) repMemory[f.Name] = f.MyReputation.Value;
                         if (Current.Name != null && Current.StarPos != null && Current.StarPos.Length == 3)
+                        {
                             powerSeen[Current.Name] = new PowerSystem { Name = Current.Name, Address = Current.Address, Pos = Current.StarPos, Power = Current.ControllingPower, State = Current.PowerplayState, Powers = Current.Powers, Time = time, Source = "journal" };
+                            if (ThargoidWar.IsWarState(Current.ThargoidState))
+                                thargoidSeen[Current.Name] = new PowerSystem { Name = Current.Name, Address = Current.Address, Pos = Current.StarPos, State = Current.ThargoidState, Time = time, Source = "journal" };
+                            else thargoidSeen.Remove(Current.Name);
+                        }
+
                         break;
                     case "Docked":
                         if (Current != null && string.Equals(S(e["StarSystem"]), Current.Name, StringComparison.OrdinalIgnoreCase))

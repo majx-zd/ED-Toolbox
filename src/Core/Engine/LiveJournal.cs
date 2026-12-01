@@ -187,6 +187,17 @@ namespace EDEngineer.Outfitting.Engine
         public List<int> ParentIds { get; set; } = new List<int>();
         public List<LayoutRing> Rings { get; set; } = new List<LayoutRing>();
         public List<SurfacePoi> Pois { get; set; } = new List<SurfacePoi>();
+        public double? SemiMajorAxisAu { get; set; }
+        public double? Eccentricity { get; set; }
+        public double? InclinationDeg { get; set; }
+        public double? ArgPeriapsisDeg { get; set; }
+        public double? AscendingNodeDeg { get; set; }
+        public double? MeanAnomalyDeg { get; set; }
+        public DateTime? MeanAnomalyTime { get; set; }
+        public double? OrbitDays { get; set; }
+        public double? RotationDays { get; set; }
+        public double? AxialTiltRad { get; set; }
+        public bool TidallyLocked { get; set; }
 
         public int Count(string signal) => Signals.TryGetValue(signal, out var c) ? c : 0;
         public int BioDone => Organics.Values.Count(o => o.Complete);
@@ -223,6 +234,17 @@ namespace EDEngineer.Outfitting.Engine
             l.AtmosphereType = AtmosphereType;
             l.StarTypeRaw = StarTypeRaw;
             l.AtmosphereComposition = AtmosphereComposition;
+            l.SemiMajorAxisAu = SemiMajorAxisAu;
+            l.Eccentricity = Eccentricity;
+            l.InclinationDeg = InclinationDeg;
+            l.ArgPeriapsisDeg = ArgPeriapsisDeg;
+            l.AscendingNodeDeg = AscendingNodeDeg;
+            l.MeanAnomalyDeg = MeanAnomalyDeg;
+            l.MeanAnomalyTime = MeanAnomalyTime;
+            l.OrbitDays = OrbitDays;
+            l.RotationDays = RotationDays;
+            l.AxialTiltRad = AxialTiltRad;
+            l.TidallyLocked = TidallyLocked;
             l.Organics = Organics.Values.Select(o => new LayoutOrganic { Genus = o.Genus, Species = o.Species, Reward = o.Reward, Complete = o.Complete }).ToList();
             l.Children = new List<LayoutBody>();
             l.Stations = l.Stations ?? new List<NearStation>();
@@ -287,6 +309,8 @@ namespace EDEngineer.Outfitting.Engine
         /// <summary>Scans were restored from an earlier visit's journal files.</summary>
         public bool FromEarlierVisit { get; set; }
         public Dictionary<int, ExploredBody> Bodies { get; set; } = new Dictionary<int, ExploredBody>();
+        /// <summary>Barycentres from ScanBaryCentre events (orbits only, for the 3D system map).</summary>
+        public Dictionary<int, LayoutBody> Barycentres { get; set; } = new Dictionary<int, LayoutBody>();
 
         public ExploredBody Body(int id, string name)
         {
@@ -307,6 +331,7 @@ namespace EDEngineer.Outfitting.Engine
         {
             var layout = new SystemLayout { Name = Name, Id64 = Address, Coords = StarPos, BodyCount = BodyCount ?? Bodies.Count };
             foreach (var b in Bodies.Values) layout.Bodies.Add(b.ToLayout());
+            layout.Barycentres = Barycentres.Values.ToList();
             if (settlements != null)
             {
                 foreach (var st in settlements)
@@ -554,7 +579,7 @@ namespace EDEngineer.Outfitting.Engine
 
         private static readonly string[] HandledEvents =
         {
-            "Commander", "LoadGame", "Loadout", "Location", "FSDJump", "CarrierJump", "FSSDiscoveryScan", "FSSAllBodiesFound", "Scan",
+            "Commander", "LoadGame", "Loadout", "Location", "FSDJump", "CarrierJump", "FSSDiscoveryScan", "FSSAllBodiesFound", "Scan", "ScanBaryCentre",
             "FSSBodySignals", "SAASignalsFound", "SAAScanComplete", "ApproachBody", "Touchdown", "Disembark", "Liftoff", "LeaveBody", "ScanOrganic",
             "SellOrganicData", "Died", "Resurrect", "CodexEntry", "ApproachSettlement", "Docked", "Undocked", "Cargo",
             "ColonisationConstructionDepot", "ColonisationContribution", "SellExplorationData", "MultiSellExplorationData",
@@ -1080,6 +1105,27 @@ namespace EDEngineer.Outfitting.Engine
                             break;
                         }
 
+                    case "ScanBaryCentre":
+                        {
+                            var sys = SystemFor((long?)e["SystemAddress"] ?? 0, Str(e["StarSystem"]));
+                            var id = (int?)e["BodyID"] ?? -1;
+                            if (id < 0) break;
+                            var bc = new LayoutBody { BodyId = id, Type = "Barycentre", Name = "Barycentre " + id };
+                            ApplyOrbit(e, (a, ecc, inc, peri, node, mean, time) =>
+                            {
+                                bc.SemiMajorAxisAu = a;
+                                bc.Eccentricity = ecc;
+                                bc.InclinationDeg = inc;
+                                bc.ArgPeriapsisDeg = peri;
+                                bc.AscendingNodeDeg = node;
+                                bc.MeanAnomalyDeg = mean;
+                                bc.MeanAnomalyTime = time;
+                            });
+                            bc.OrbitDays = Dbl(e["OrbitalPeriod"]) / 86400.0;
+                            sys.Barycentres[id] = bc;
+                            break;
+                        }
+
                     case "Scan":
                         ApplyScan(e);
                         {
@@ -1451,6 +1497,20 @@ namespace EDEngineer.Outfitting.Engine
                 }
             }
 
+            ApplyOrbit(e, (a, ecc, inc, peri, node, mean, time) =>
+            {
+                body.SemiMajorAxisAu = a;
+                body.Eccentricity = ecc;
+                body.InclinationDeg = inc;
+                body.ArgPeriapsisDeg = peri;
+                body.AscendingNodeDeg = node;
+                body.MeanAnomalyDeg = mean;
+                body.MeanAnomalyTime = time;
+            });
+            body.OrbitDays = Dbl(e["OrbitalPeriod"]) / 86400.0 ?? body.OrbitDays;
+            body.RotationDays = Dbl(e["RotationPeriod"]) / 86400.0 ?? body.RotationDays;
+            body.AxialTiltRad = Dbl(e["AxialTilt"]) ?? body.AxialTiltRad;
+            body.TidallyLocked = BoolOf(e["TidalLock"]) ?? body.TidallyLocked;
             if (e["Parents"] is JArray parents)
             {
                 body.ParentIds = parents.OfType<JObject>().Select(p => p.Properties().FirstOrDefault()).Where(p => p != null).Select(p => (int)p.Value).ToList();
@@ -1466,6 +1526,14 @@ namespace EDEngineer.Outfitting.Engine
                     body.Rings.Add(new LayoutRing { Name = ringName, Type = cls, IsBelt = ringName.IndexOf("Belt", StringComparison.OrdinalIgnoreCase) >= 0 });
                 }
             }
+        }
+
+        /// <summary>Orbital elements of a Scan / ScanBaryCentre event (semi-major axis in metres → AU).</summary>
+        private static void ApplyOrbit(JObject e, Action<double?, double?, double?, double?, double?, double?, DateTime?> set)
+        {
+            var a = Dbl(e["SemiMajorAxis"]);
+            if (!a.HasValue) return;
+            set(a / 149_597_870_700.0, Dbl(e["Eccentricity"]), Dbl(e["OrbitalInclination"]), Dbl(e["Periapsis"]), Dbl(e["AscendingNode"]), Dbl(e["MeanAnomaly"]), (DateTime?)e["timestamp"]);
         }
 
         private void ApplyOrganic(JObject e)

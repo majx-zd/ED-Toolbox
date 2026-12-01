@@ -31,7 +31,12 @@ namespace EDToolbox
             ("Alpha Centauri", 3.03125, -0.09375, 3.15625, "Hutton Orbital")
         };
 
-        private static readonly string[] Layers = { "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power" };
+        private static readonly string[] Layers = { "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power", "Titan", "Thargoid" };
+        private readonly Dictionary<string, NearSystem> thargoidLoaded = new Dictionary<string, NearSystem>(StringComparer.OrdinalIgnoreCase);
+        private readonly TextBlock thargoidStatus = Kit.Dim("", 11.5);
+        private Tap thargoidTap;
+        private TextBlock thargoidLabel;
+        private CancellationTokenSource thargoidCts;
         private readonly ComboBox powerFilter = new ComboBox { MinWidth = 200 };
         private readonly List<GalaxyMarker> powerMarkers = new List<GalaxyMarker>();
         private readonly Dictionary<string, NearSystem> powerLoaded = new Dictionary<string, NearSystem>(StringComparer.OrdinalIgnoreCase);
@@ -73,16 +78,24 @@ namespace EDToolbox
             Add(Btn("Find", () => Find(search.Text), BtnKind.Dark));
             Add(Btn("◎ Me", CenterOnMe, BtnKind.Soft, "Centre on your position"));
             Add(Btn("Whole galaxy", map.FitGalaxy, BtnKind.Soft));
+            Add(Btn("◉ System map ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Soft, "3D map of the system you are in, in its own window: stars, planets, moons, stations and settlements"));
             map.Hidden.Add("Power");
+            map.Hidden.Add("Thargoid");
             foreach (var layer in Layers)
             {
-                var on = layer != "Power";
+                var on = layer != "Power" && layer != "Thargoid";
                 var label = T(LayerName(layer), 12.5, on ? Look.OnActivePill : Look.Text, FontWeight.Medium, false);
                 var tap = new Tap { Child = label, CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 6), Normal = Look.Surface, ActiveBrush = Look.ActivePill, Active = on };
                 if (layer == "Power")
                 {
                     powerTap = tap;
                     powerLabel = label;
+                }
+
+                if (layer == "Thargoid")
+                {
+                    thargoidTap = tap;
+                    thargoidLabel = label;
                 }
 
                 var l = layer;
@@ -97,6 +110,8 @@ namespace EDToolbox
                         if (powerLoaded.Count == 0) LoadPowers();
                         ShowPowerLegend();
                     }
+
+                    if ((l == "Thargoid" || l == "Titan") && tap.Active) ShowThargoidLegend();
                 };
                 Add(tap);
             }
@@ -145,7 +160,7 @@ namespace EDToolbox
             Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f);
         }
 
-        private static string LayerName(string layer) => layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+        private static string LayerName(string layer) => layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
 
         public void ShowSearch(string text)
         {
@@ -212,6 +227,10 @@ namespace EDToolbox
             }
 
             markers.AddRange(PowerMarkers());
+            markers.AddRange(ThargoidMarkers());
+            foreach (var t in ThargoidWar.Titans)
+                markers.Add(new GalaxyMarker { Name = t.System, X = t.Pos[0], Y = t.Pos[1], Z = t.Pos[2], Kind = "Titan", Brush = GalaxyMap.TitanBrush,
+                    Detail = $"Titan {t.Name} · arrived {t.Arrived} · destroyed {t.Destroyed}" + (t.Note != null ? " · " + t.Note : "") });
             foreach (var l in Landmarks) markers.Add(new GalaxyMarker { Name = l.name, X = l.x, Y = l.y, Z = l.z, Kind = "Landmark", Detail = l.note, Brush = Look.Second });
             markers.AddRange(found);
             map.Markers = markers;
@@ -319,6 +338,121 @@ namespace EDToolbox
             side.Children.Add(Kit.Dim("Systems you've jumped to are always shown (from your journals). \"Load territory here\" adds everything Spansh knows around the map centre.", 11.5));
         }
 
+        // ------------------------------------------------------------------ Thargoid war
+
+        public static IBrush ThargoidBrush(string state)
+        {
+            switch (ThargoidWar.Key(state))
+            {
+                case "Thargoid_Probing": return new SolidColorBrush(Color.FromRgb(0xF5, 0xC5, 0x42));
+                case "Thargoid_Harvest": return new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x3D));
+                case "Thargoid_Controlled": return new SolidColorBrush(Color.FromRgb(0x3B, 0xD1, 0x6F));
+                case "Thargoid_Stronghold": return new SolidColorBrush(Color.FromRgb(0x1F, 0xA3, 0x9A));
+                case "Thargoid_Recovery": return new SolidColorBrush(Color.FromRgb(0x5A, 0xA9, 0xFF));
+                default: return Look.Good;
+            }
+        }
+
+        private IEnumerable<GalaxyMarker> ThargoidMarkers()
+        {
+            var all = new Dictionary<string, (string name, double[] pos, string state, string src)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in thargoidLoaded.Values.Where(s => s.Coords != null && ThargoidWar.IsWarState(s.ThargoidState)))
+                all[s.Name] = (s.Name, s.Coords, s.ThargoidState, "Spansh");
+            foreach (var s in LocalSystem.Instance.ThargoidSystemsSeen().Where(s => s.Pos != null))
+                all[s.Name] = (s.Name, s.Pos, s.State, "your journal, " + s.Time.ToLocalTime().ToString("d MMM yyyy"));
+            foreach (var v in all.Values)
+                yield return new GalaxyMarker { Name = v.name, X = v.pos[0], Y = v.pos[1], Z = v.pos[2], Kind = "Thargoid", Brush = ThargoidBrush(v.state), Detail = $"Thargoid war: {ThargoidWar.Pretty(v.state)} · from {v.src}" };
+        }
+
+        private void EnableThargoidLayer()
+        {
+            if (!map.Hidden.Remove("Thargoid")) return;
+            thargoidTap.Active = true;
+            thargoidLabel.Foreground = Look.OnActivePill;
+            map.InvalidateVisual();
+        }
+
+        private async void LoadThargoid()
+        {
+            thargoidCts?.Cancel();
+            thargoidCts = new CancellationTokenSource();
+            var token = thargoidCts.Token;
+            var (x, z, r) = map.View;
+            var me = Me();
+            var radius = Math.Min(Math.Max(r, 100), 1000);
+            thargoidStatus.Text = $"Asking Spansh for war systems within {radius:N0} ly of the map centre…";
+            try
+            {
+                var list = await Spansh.SearchThargoidSystemsAsync(new[] { x, me != null ? me[1] : 0, z }, radius, 1500, token);
+                if (token.IsCancellationRequested) return;
+                foreach (var s in list) thargoidLoaded[s.Name] = s;
+                var war = list.Count(s => ThargoidWar.IsWarState(s.ThargoidState));
+                thargoidStatus.Text = war == 0
+                    ? "Spansh lists no systems in a Thargoid war state there right now. The war ended when Titan Cocijo was destroyed over Earth (18 Dec 3310); if the Thargoids come back, this fills in again."
+                    : $"{war:N0} systems in a war state around {x:N0}, {z:N0} (Spansh).";
+            }
+            catch (Exception)
+            {
+                if (token.IsCancellationRequested) return;
+                thargoidStatus.Text = "Couldn't reach Spansh right now. Showing what your journals recorded.";
+            }
+
+            Refresh();
+            ShowThargoidLegend();
+        }
+
+        private void ShowThargoidLegend()
+        {
+            side.Children.Clear();
+            side.Children.Add(CardHeader("Thargoid war", "Titans and war states"));
+            var counts = ThargoidMarkers().GroupBy(m => ThargoidWar.Key(m.Detail.Split('·')[0].Replace("Thargoid war:", "").Trim())).ToDictionary(g => g.Key ?? "", g => g.Count());
+            foreach (var st in ThargoidWar.States)
+            {
+                var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = ThargoidBrush(st.Key), VerticalAlignment = VerticalAlignment.Center };
+                dot.Margin = new Thickness(0, 0, 8, 0);
+                var text = new DockPanel();
+                DockPanel.SetDock(dot, Avalonia.Controls.Dock.Left);
+                text.Children.Add(dot);
+                text.Children.Add(V(0, T(st.Name, 13, Look.Text, FontWeight.Medium, false), Kit.Dim(st.Meaning, 11)));
+                var row = Dock(Kit.Dim(counts.TryGetValue(st.Key, out var c) ? c.ToString("N0") : "0", 12), text);
+                row.Margin = new Thickness(8, 3);
+                side.Children.Add(row);
+            }
+
+            var load = Btn("Load war states here", () =>
+            {
+                EnableThargoidLayer();
+                LoadThargoid();
+            }, BtnKind.Primary, "Ask Spansh for systems in a Thargoid war state around the map centre");
+            load.HorizontalAlignment = HorizontalAlignment.Stretch;
+            side.Children.Add(load);
+            if (!string.IsNullOrEmpty(thargoidStatus.Text)) side.Children.Add(thargoidStatus);
+            side.Children.Add(Kit.Dim("Systems where your journals recorded a war state (the last time you jumped there) are always shown.", 11.5));
+            side.Children.Add(Sep());
+            side.Children.Add(H("Titans", 14));
+            foreach (var t in ThargoidWar.Titans)
+            {
+                var titan = t;
+                var icon = new Border { Width = 16, Height = 16, Child = new GalaxyMap.TitanIconControl(), VerticalAlignment = VerticalAlignment.Center };
+                var row = new Tap { Padding = new Thickness(10, 8), CornerRadius = new CornerRadius(12), Normal = Look.Surface2,
+                    Child = Dock(Kit.Dim(t.Destroyed, 11), Hz(8, icon, V(0, T(t.Name, 13, Look.Text, FontWeight.Medium, false), Kit.Dim(t.System, 11)))) };
+                ToolTip.SetTip(row, $"Arrived {t.Arrived}, destroyed {t.Destroyed}." + (t.Note != null ? " " + t.Note : "") + " Click to show it on the map.");
+                row.Click += () =>
+                {
+                    var m = map.Markers.FirstOrDefault(x => x.Kind == "Titan" && x.Detail != null && x.Detail.StartsWith("Titan " + titan.Name + " "));
+                    if (m == null) return;
+                    map.Selected = m;
+                    map.Clicked = null;
+                    map.CenterOn(m.X, m.Z, Math.Max(1.2, 0));
+                    ShowMarker(m);
+                };
+                row.Paint();
+                side.Children.Add(row);
+            }
+
+            side.Children.Add(Kit.Dim($"All eight Titans were destroyed in 3310. Cocijo first arrived in {ThargoidWar.CocijoOrigin.System}. Their systems keep the wreck sites (Titan graveyards).", 11.5));
+        }
+
         private static double Sq(double v) => v * v;
 
         private double? DistanceFromMe(double x, double y, double z)
@@ -361,6 +495,7 @@ namespace EDToolbox
             {
                 Btn("Nearby", () => Shell.Instance.Open<NearbyPage>("exploration", "nearby")?.ShowSearch(m.Name), BtnKind.Soft, "Systems around it with bio, valuable bodies, stations…"),
                 m.Address > 0 ? Btn("Layout ⧉", () => LayoutWindow.Open(m.Address, m.Name), BtnKind.Soft, "Bodies and stations in their own window") : null,
+                Btn("3D map ⧉", () => SystemMapWindow.Open(m.Address, m.Name), BtnKind.Soft, "3D orrery of the system: stars, planets, moons, stations, settlements"),
                 Btn("EDSM", () => Open("https://www.edsm.net/en/search/systems/index/name/" + Uri.EscapeDataString(m.Name)), BtnKind.Ghost),
                 Btn("Inara", () => Open("https://inara.cz/elite/starsystem/?search=" + Uri.EscapeDataString(m.Name)), BtnKind.Ghost)
             }.Where(b => b != null))
