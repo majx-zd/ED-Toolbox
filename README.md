@@ -5,7 +5,7 @@ It covers engineering, outfitting, exploration, colonisation, Powerplay, carrier
 
 ED Toolbox 2 is a full rewrite of my EDEngineer mod, built with Avalonia and .NET 8.
 
-![Overview](docs/screenshots/overview.png)
+![System planner](docs/screenshots/colonisation.png)
 
 ---
 
@@ -143,6 +143,7 @@ Thanks to the commanders who helped build and test ED Toolbox:
 - **EDEngineer**: the original project this grew from.
 - **EDHM** by psychicEgg and **EDHM-UI** by Blue Mystic: HUD mod and theme format (template data, GPL-3.0).
 - **SrvSurvey**: colonisation cost data (GPL-3.0).
+- **Raven Colonial** (njthomson/RavenColonialWeb): facility points, effects and the economy / slot model of the System planner (GPL-3.0).
 - **Spansh, EDSM, Raven Colonial, Inara**: community data that makes this possible.
 - Elite Dangerous © Frontier Developments plc. ED Toolbox is a fan project, not affiliated with or endorsed by Frontier Developments.
 
