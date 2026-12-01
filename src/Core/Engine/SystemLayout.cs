@@ -65,7 +65,19 @@ namespace EDEngineer.Outfitting.Engine
         public string StarTypeRaw { get; set; }
         public List<LayoutOrganic> Organics { get; set; } = new List<LayoutOrganic>();
 
+        // Orbit (Keplerian elements relative to the immediate parent, which may be a barycentre) for the 3D system map
+        public double? SemiMajorAxisAu { get; set; }
+        public double? Eccentricity { get; set; }
+        public double? InclinationDeg { get; set; }
+        public double? ArgPeriapsisDeg { get; set; }
+        public double? AscendingNodeDeg { get; set; }
+        public double? MeanAnomalyDeg { get; set; }
+        /// <summary>When the mean anomaly was measured (to move bodies along their orbits to "now").</summary>
+        public DateTime? MeanAnomalyTime { get; set; }
+        public double? AxialTiltRad { get; set; }
+
         public bool IsStar => Type == "Star";
+        public bool IsBarycentre => Type == "Barycentre";
         public int Count(string signal) => Signals.TryGetValue(signal, out var c) ? c : 0;
         public bool Terraformable => !string.IsNullOrEmpty(Terraforming) && Terraforming.IndexOf("Terraform", StringComparison.OrdinalIgnoreCase) >= 0 && Terraforming.IndexOf("Not", StringComparison.OrdinalIgnoreCase) < 0;
 
@@ -169,6 +181,8 @@ namespace EDEngineer.Outfitting.Engine
         public List<LayoutBody> Bodies { get; set; } = new List<LayoutBody>();
         public List<LayoutBody> Roots { get; set; } = new List<LayoutBody>();
         public List<NearStation> UnassignedStations { get; set; } = new List<NearStation>();
+        /// <summary>Barycentres (not in <see cref="Bodies"/>): only needed to place bodies on their real orbits.</summary>
+        public List<LayoutBody> Barycentres { get; set; } = new List<LayoutBody>();
         public string Updated { get; set; }
 
         public IEnumerable<NearStation> AllStations => UnassignedStations.Concat(Bodies.SelectMany(b => b.Stations));
@@ -222,6 +236,28 @@ namespace EDEngineer.Outfitting.Engine
             return map;
         }
 
+        private static void Orbit(LayoutBody body, JObject b)
+        {
+            body.SemiMajorAxisAu = Num(b["semiMajorAxis"]);
+            body.Eccentricity = Num(b["orbitalEccentricity"]);
+            body.InclinationDeg = Num(b["orbitalInclination"]);
+            body.ArgPeriapsisDeg = Num(b["argOfPeriapsis"]);
+            body.AscendingNodeDeg = Num(b["ascendingNode"]);
+            body.MeanAnomalyDeg = Num(b["meanAnomaly"]);
+            body.AxialTiltRad = Num(b["axialTilt"]);
+            body.OrbitDays = body.OrbitDays ?? Num(b["orbitalPeriod"]);
+            var stamp = Str((b["timestamps"] as JObject)?["meanAnomaly"]) ?? Str(b["updateTime"]);
+            if (stamp != null && DateTime.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var t)) body.MeanAnomalyTime = t;
+            if (b["parents"] is JArray parents && body.ParentIds.Count == 0)
+            {
+                foreach (var p in parents.OfType<JObject>())
+                {
+                    var id = Num(p.Properties().FirstOrDefault()?.Value);
+                    if (id.HasValue) body.ParentIds.Add((int)id.Value);
+                }
+            }
+        }
+
         public static SystemLayout Parse(JObject root)
         {
             var s = root["system"] as JObject ?? root;
@@ -259,7 +295,15 @@ namespace EDEngineer.Outfitting.Engine
                 {
                     var name = Str(b["name"]);
                     var type = Str(b["type"]);
-                    if (type == "Barycentre" || type == "Null") continue; // barycentres are skipped in the hierarchy
+                    if (type == "Null") continue;
+                    if (type == "Barycentre")
+                    {
+                        // skipped in the hierarchy, kept for the orbits of the 3D system map
+                        var bc = new LayoutBody { BodyId = (int)(Num(b["bodyId"]) ?? -1), Name = name, Type = "Barycentre" };
+                        Orbit(bc, b);
+                        layout.Barycentres.Add(bc);
+                        continue;
+                    }
                     var body = new LayoutBody
                     {
                         BodyId = (int)(Num(b["bodyId"]) ?? -1),
@@ -290,6 +334,7 @@ namespace EDEngineer.Outfitting.Engine
                         Materials = Map(b["materials"])
                     };
 
+                    Orbit(body, b);
                     if (b["signals"] is JObject sig)
                     {
                         body.Signals = Signals(sig["signals"]);
@@ -314,7 +359,7 @@ namespace EDEngineer.Outfitting.Engine
 
                     body.Stations = detail.Stations.Where(st => st.Body == name).ToList();
 
-                    if (b["parents"] is JArray parents)
+                    if (b["parents"] is JArray parents && body.ParentIds.Count == 0)
                     {
                         foreach (var p in parents.OfType<JObject>())
                         {
