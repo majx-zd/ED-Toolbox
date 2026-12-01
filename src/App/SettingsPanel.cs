@@ -21,6 +21,9 @@ namespace EDToolbox
             flyout.ShowAt(at);
         }
 
+        /// <summary>Commanders who helped build and test ED Toolbox (shown under Credits).</summary>
+        private static readonly string[] Contributors = { "CMDR Cro Punisher", "CMDR MateMistic", "CMDR Ra'cci" };
+
         private static Control Section(string title, Control body) => V(10, T(title.ToUpperInvariant(), 10.5, Look.Faint, FontWeight.SemiBold, false), body);
 
         public static Control Build(Control owner)
@@ -94,6 +97,12 @@ namespace EDToolbox
             root.Children.Add(Section("Data", V(8,
                 Hz(8, Btn("Open data folder", () => Open(BuildStore.Folder), BtnKind.Ghost), Btn("Open journal folder", () => Open(App.JournalFolder), BtnKind.Ghost)),
                 Kit.Dim("ED Toolbox only reads the game's journals; nothing is sent anywhere unless you enable Inara on the Commander page.", 11.5))));
+
+            var crew = V(6, Contributors.Select(n => (Control)T(n, 12.5, Look.Text, FontWeight.Medium, false)).ToArray());
+            root.Children.Add(Section("Credits", V(8,
+                Kit.Dim("Contributors and testers", 11.5),
+                crew,
+                Kit.Dim("Thanks for flying with it, breaking it and helping fix it. o7", 11.5))));
             return Scroll(root);
         }
     }

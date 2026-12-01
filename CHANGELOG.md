@@ -2,6 +2,9 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
+## Unreleased
+- **Credits** in Settings: CMDR Cro Punisher, CMDR MateMistic and CMDR Ra'cci as contributors and testers.
+
 ## 2.2.40
 - **New: Contacts overlay**: what's around you without opening the contacts panel.
   - **Ships**: ships you targeted (pilot, bounty, Wanted), who scanned, interdicted or attacked you, and who spoke in local chat.
