@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>EDToolbox</AssemblyName>
     <RootNamespace>EDToolbox</RootNamespace>
-    <Version>2.2.40</Version>
+    <Version>2.2.42</Version>
     <Product>ED Toolbox</Product>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <ApplicationManifest>app.manifest</ApplicationManifest>

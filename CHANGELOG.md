@@ -2,7 +2,7 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
-## Unreleased
+## 2.2.42
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.
   - Left drag moves the map, right drag rotates, the wheel zooms where the pointer is, right down to a body's surface (sharper textures close up); double click to fly to a body and its moons; run time forward to watch the orbits.
