@@ -1,0 +1,626 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using EDEngineer.Outfitting.Engine;
+using static EDToolbox.Kit;
+
+namespace EDToolbox
+{
+    /// <summary>
+    /// Galaxy map: where you are, your route, every system you've visited, Places, Guardian sites and landmarks.
+    /// Click anything to copy its name for the in-game galaxy map; click empty space to find real systems there.
+    /// </summary>
+    public class GalaxyPage : Page, ISearchTarget
+    {
+        internal static readonly (string name, double x, double y, double z, string note)[] Landmarks =
+        {
+            ("Sol", 0, 0, 0, "Home of humanity"),
+            ("Sagittarius A*", 25.21875, -20.90625, 25899.96875, "Supermassive black hole at the galactic centre"),
+            ("Colonia", -9530.5, -910.28125, 19808.125, "Colonia region, Jaques Station"),
+            ("Beagle Point", -1111.5625, -134.21875, 65269.75, "Far side of the galaxy"),
+            ("Shinrarta Dezhra", 55.71875, 17.59375, 27.15625, "Founders World, Jameson Memorial"),
+            ("Merope", -78.59375, -149.625, -340.53125, "Pleiades Nebula"),
+            ("Achenar", 67.5, -119.46875, 24.84375, "Empire capital"),
+            ("Alioth", -33.65625, 72.46875, -20.65625, "Alliance capital"),
+            ("Alpha Centauri", 3.03125, -0.09375, 3.15625, "Hutton Orbital")
+        };
+
+        private static readonly string[] Layers = { "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power" };
+        private readonly ComboBox powerFilter = new ComboBox { MinWidth = 200 };
+        private readonly List<GalaxyMarker> powerMarkers = new List<GalaxyMarker>();
+        private readonly Dictionary<string, NearSystem> powerLoaded = new Dictionary<string, NearSystem>(StringComparer.OrdinalIgnoreCase);
+        private readonly TextBlock powerStatus = Kit.Dim("", 11.5);
+        private Tap powerTap;
+        private TextBlock powerLabel;
+        private CancellationTokenSource powerCts;
+        private readonly GalaxyMap map = new GalaxyMap();
+        private readonly TextBox search = Input("Find a system…", null, 260);
+        private readonly StackPanel side = new StackPanel { Spacing = 10 };
+        private readonly List<GalaxyMarker> found = new List<GalaxyMarker>();
+        private CancellationTokenSource cts, hoverCts, sideCts;
+        private readonly Canvas overlay = new Canvas { IsHitTestVisible = false };
+        private readonly Border hoverCard = new Border { Width = 340, IsVisible = false, CornerRadius = new CornerRadius(18), Padding = new Thickness(16, 14), BorderThickness = new Thickness(1) };
+        private readonly Avalonia.Threading.DispatcherTimer hoverTimer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+        private GalaxyMarker hovered;
+        private Point hoverAt;
+        private bool coordsRequested;
+        private string subtitle = "";
+
+        public override string Title => "Galaxy map";
+        public override string Subtitle => subtitle;
+
+        public GalaxyPage()
+        {
+            search.KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Enter) Find(search.Text);
+            };
+            var bar = new WrapPanel();
+            void Add(Control c)
+            {
+                c.Margin = new Thickness(0, 0, 8, 8);
+                c.VerticalAlignment = VerticalAlignment.Center;
+                bar.Children.Add(c);
+            }
+
+            Add(search);
+            Add(Btn("Find", () => Find(search.Text), BtnKind.Dark));
+            Add(Btn("◎ Me", CenterOnMe, BtnKind.Soft, "Centre on your position"));
+            Add(Btn("Whole galaxy", map.FitGalaxy, BtnKind.Soft));
+            map.Hidden.Add("Power");
+            foreach (var layer in Layers)
+            {
+                var on = layer != "Power";
+                var label = T(LayerName(layer), 12.5, on ? Look.OnActivePill : Look.Text, FontWeight.Medium, false);
+                var tap = new Tap { Child = label, CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 6), Normal = Look.Surface, ActiveBrush = Look.ActivePill, Active = on };
+                if (layer == "Power")
+                {
+                    powerTap = tap;
+                    powerLabel = label;
+                }
+
+                var l = layer;
+                tap.Click += () =>
+                {
+                    if (!map.Hidden.Remove(l)) map.Hidden.Add(l);
+                    tap.Active = !map.Hidden.Contains(l);
+                    label.Foreground = tap.Active ? Look.OnActivePill : Look.Text;
+                    map.InvalidateVisual();
+                    if (l == "Power" && tap.Active)
+                    {
+                        if (powerLoaded.Count == 0) LoadPowers();
+                        ShowPowerLegend();
+                    }
+                };
+                Add(tap);
+            }
+
+            powerFilter.Items.Add("All powers");
+            powerFilter.Items.Add("My power");
+            foreach (var p in PowerplayData.Powers) powerFilter.Items.Add(p.Name);
+            powerFilter.SelectedIndex = 0;
+            powerFilter.SelectionChanged += (s, e) =>
+            {
+                Refresh();
+                if (!map.Hidden.Contains("Power")) ShowPowerLegend();
+            };
+            ToolTip.SetTip(powerFilter, "Which power's systems to show on the Powerplay layer");
+            Add(powerFilter);
+            Add(Btn("Load territory here", () =>
+            {
+                EnablePowerLayer();
+                LoadPowers();
+            }, BtnKind.Soft, "Fetch controlled systems around the centre of the map from Spansh"));
+
+            map.MarkerClicked += m =>
+            {
+                HideHover();
+                ShowMarker(m);
+            };
+            map.HoverChanged += OnHover;
+            hoverTimer.Tick += (s, e) =>
+            {
+                hoverTimer.Stop();
+                ShowHover();
+            };
+            overlay.Children.Add(hoverCard);
+            map.EmptyClicked += ShowPoint;
+            var mapCard = new Border { CornerRadius = new CornerRadius(22), ClipToBounds = true, Child = new Panel { Children = { map, overlay } }, BoxShadow = Look.CardShadow }.Track();
+            var help = Kit.Dim("Scroll to zoom · drag to move · click a system to copy its name · click empty space to find systems there · arrow keys and +/- work too", 11.5);
+            help.Margin = new Thickness(0, 8, 0, 0);
+            var left = new DockPanel();
+            DockPanel.SetDock(help, Avalonia.Controls.Dock.Bottom);
+            left.Children.Add(help);
+            left.Children.Add(mapCard);
+            ShowHint();
+            var sideScroll = Scroll(side);
+            sideScroll.Padding = new Thickness(0, 0, 12, 0);
+            Content = Toolbar(bar, Cols("*,370", 18, left, Card(sideScroll, 18)));
+            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f);
+        }
+
+        private static string LayerName(string layer) => layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+
+        public void ShowSearch(string text)
+        {
+            search.Text = text;
+            Find(text);
+        }
+
+        protected override void OnShown()
+        {
+            if (coordsRequested) return;
+            coordsRequested = true;
+            FetchPlaceCoords();
+        }
+
+        private async void FetchPlaceCoords()
+        {
+            try
+            {
+                var systems = LocationsData.All.Select(l => l.System).Distinct().Where(s => Edsm.CachedCoordinates(s) == null).ToList();
+                if (systems.Count > 0 && await Edsm.FetchCoordinatesAsync(systems) > 0) Refresh();
+            }
+            catch
+            {
+                coordsRequested = false;
+            }
+        }
+
+        private double[] Me() => LiveJournal.Instance.System.StarPos ?? Edsm.CachedCoordinates(CommanderTracker.Instance.System);
+
+        private void CenterOnMe()
+        {
+            var me = Me();
+            if (me != null) map.CenterOn(me[0], me[2], Math.Max(0.6, CommanderTracker.Instance.JumpRange > 0 ? 220 / (CommanderTracker.Instance.JumpRange * 6) : 0.6));
+        }
+
+        private new void Refresh()
+        {
+            var markers = new List<GalaxyMarker>();
+            var visited = VisitedDb.Instance.All().Where(r => r.Pos != null).ToList();
+            foreach (var r in visited) markers.Add(new GalaxyMarker { Name = r.Name, X = r.Pos[0], Y = r.Pos[1], Z = r.Pos[2], Kind = "Visited", Address = r.Address, Detail = r.Summary });
+
+            try
+            {
+                foreach (var h in NavRoute.Load(App.JournalFolder, out _).Where(h => h.StarPos != null))
+                    markers.Add(new GalaxyMarker { Name = h.Name, X = h.StarPos[0], Y = h.StarPos[1], Z = h.StarPos[2], Kind = "Route", Order = h.Index, Address = h.Address, Detail = $"jump {h.Index} · {h.StarClass}" + (h.Scoopable ? " · scoopable" : ""), Brush = Look.Accent });
+            }
+            catch
+            {
+                // no route
+            }
+
+            foreach (var g in LocationsData.All.GroupBy(l => l.System))
+            {
+                var c = Edsm.CachedCoordinates(g.Key);
+                if (c == null) continue;
+                var first = g.First();
+                markers.Add(new GalaxyMarker { Name = g.Key, X = c[0], Y = c[1], Z = c[2], Kind = "Place", Detail = string.Join(", ", g.Select(l => l.Name).Take(3)), Brush = first.Category != null && first.Category.StartsWith("Engineer") ? Look.Warn : Look.Info });
+            }
+
+            foreach (var g in GuardianData.All.Where(s => s.Pos != null && s.Pos.Length == 3).GroupBy(s => s.System))
+            {
+                var p = g.First().Pos;
+                markers.Add(new GalaxyMarker { Name = g.Key, X = p[0], Y = p[1], Z = p[2], Kind = "Guardian", Detail = $"{g.Count()} Guardian site{(g.Count() == 1 ? "" : "s")}", Brush = Look.Info });
+            }
+
+            markers.AddRange(PowerMarkers());
+            foreach (var l in Landmarks) markers.Add(new GalaxyMarker { Name = l.name, X = l.x, Y = l.y, Z = l.z, Kind = "Landmark", Detail = l.note, Brush = Look.Second });
+            markers.AddRange(found);
+            map.Markers = markers;
+            map.Me = Me();
+            map.JumpRange = CommanderTracker.Instance.JumpRange;
+            map.InvalidateVisual();
+            subtitle = $"{visited.Count:N0} visited systems on the map" + (map.Me != null ? $"   ·   you're {Math.Sqrt(Sq(map.Me[0] - GalaxyMap.SagA[0]) + Sq(map.Me[2] - GalaxyMap.SagA[2])):N0} ly from Sagittarius A*" : "") +
+                       (VisitedDb.Instance.Ready ? "" : "   ·   indexing your journals…");
+            NotifyHeader();
+        }
+
+        private string PowerFilterName()
+        {
+            var sel = powerFilter.SelectedItem as string;
+            if (sel == null || sel == "All powers") return null;
+            if (sel == "My power") return PowerplayData.Find(LocalSystem.Instance.PledgedPower)?.Name ?? "-";
+            return sel;
+        }
+
+        private IEnumerable<GalaxyMarker> PowerMarkers()
+        {
+            var filter = PowerFilterName();
+            var all = new Dictionary<string, (string name, double[] pos, string power, string state, string src)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in powerLoaded.Values.Where(s => s.Coords != null && !string.IsNullOrEmpty(s.ControllingPower)))
+                all[s.Name] = (s.Name, s.Coords, s.ControllingPower, s.PowerState, "Spansh");
+            foreach (var s in LocalSystem.Instance.PowerSystemsSeen().Where(s => !string.IsNullOrEmpty(s.Power)))
+                all[s.Name] = (s.Name, s.Pos, s.Power, s.State, "your journal, " + s.Time.ToLocalTime().ToString("d MMM yyyy"));
+            foreach (var v in all.Values)
+            {
+                var p = PowerplayData.Find(v.power);
+                if (filter != null && p?.Name != filter) continue;
+                yield return new GalaxyMarker { Name = v.name, X = v.pos[0], Y = v.pos[1], Z = v.pos[2], Kind = "Power", Brush = PowerplayPage.PowerBrush(v.power),
+                    Detail = $"{p?.Name ?? v.power} · {LocalSystemWindow.Pretty(v.state) ?? "controlled"} · from {v.src}" };
+            }
+        }
+
+        private void EnablePowerLayer()
+        {
+            if (!map.Hidden.Remove("Power")) return;
+            powerTap.Active = true;
+            powerLabel.Foreground = Look.OnActivePill;
+            ShowPowerLegend();
+            map.InvalidateVisual();
+        }
+
+        /// <summary>Opens the Powerplay layer filtered to one power (from the Powerplay page).</summary>
+        public void ShowPower(string power)
+        {
+            powerFilter.SelectedItem = power;
+            EnablePowerLayer();
+            CenterOnMe();
+            LoadPowers();
+        }
+
+        private async void LoadPowers()
+        {
+            powerCts?.Cancel();
+            powerCts = new CancellationTokenSource();
+            var token = powerCts.Token;
+            var (x, z, r) = map.View;
+            var me = Me();
+            var radius = Math.Min(Math.Max(r, 50), 500);
+            var filter = PowerFilterName();
+            var powers = filter != null && filter != "-" ? new[] { filter } : PowerplayData.Powers.Select(p => p.Name).ToArray();
+            powerStatus.Text = $"Loading controlled systems within {radius:N0} ly of the map centre…";
+            ShowPowerLegend();
+            try
+            {
+                var y = me != null ? me[1] : 0;
+                var list = await Spansh.SearchPowerSystemsAsync(new[] { x, y, z }, radius, powers, 1500, token);
+                if (token.IsCancellationRequested) return;
+                foreach (var s in list) powerLoaded[s.Name] = s;
+                powerStatus.Text = $"{list.Count:N0} controlled systems loaded around {x:N0}, {z:N0} (Spansh). Move the map and load again for more.";
+            }
+            catch (Exception ex)
+            {
+                if (token.IsCancellationRequested) return;
+                powerStatus.Text = "Couldn't reach Spansh right now. Showing the systems from your journals.";
+            }
+
+            Refresh();
+            ShowPowerLegend();
+        }
+
+        private void ShowPowerLegend()
+        {
+            side.Children.Clear();
+            side.Children.Add(CardHeader("Powerplay territory", "Who controls which systems"));
+            side.Children.Add(powerStatus);
+            var counts = PowerMarkers().GroupBy(m => m.Detail.Split('·')[0].Trim()).ToDictionary(g => g.Key, g => g.Count());
+            var filter = PowerFilterName();
+            foreach (var p in PowerplayData.Powers)
+            {
+                if (filter != null && p.Name != filter) continue;
+                var name = p.Name;
+                var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(3), Background = PowerplayPage.PowerBrush(p.Name), VerticalAlignment = VerticalAlignment.Center };
+                var row = Dock(Kit.Dim(counts.TryGetValue(p.Name, out var c) ? c.ToString("N0") : "0", 12), Hz(8, dot, T(p.Name, 13, Look.Text, FontWeight.Medium, false), p.Name == PowerplayData.Find(LocalSystem.Instance.PledgedPower)?.Name ? AccentChip("you") : null));
+                var tap = new Tap { Child = row, Padding = new Thickness(8, 5), CornerRadius = new CornerRadius(8) };
+                ToolTip.SetTip(tap, "Show only " + p.Name);
+                tap.Click += () => powerFilter.SelectedItem = name;
+                side.Children.Add(tap);
+            }
+
+            if (filter != null) side.Children.Add(Btn("Show all powers", () => powerFilter.SelectedIndex = 0, BtnKind.Ghost));
+            side.Children.Add(Kit.Dim("Systems you've jumped to are always shown (from your journals). \"Load territory here\" adds everything Spansh knows around the map centre.", 11.5));
+        }
+
+        private static double Sq(double v) => v * v;
+
+        private double? DistanceFromMe(double x, double y, double z)
+        {
+            var me = map.Me;
+            return me == null ? (double?)null : Math.Sqrt(Sq(x - me[0]) + Sq(y - me[1]) + Sq(z - me[2]));
+        }
+
+        private string DistanceText(double x, double y, double z)
+        {
+            var d = DistanceFromMe(x, y, z);
+            if (d == null) return "your position is unknown until you jump";
+            var range = CommanderTracker.Instance.JumpRange;
+            return $"{d.Value:N1} ly from you" + (range > 0 ? $" · ≈ {Math.Ceiling(d.Value / range):N0} jumps at {range:0.0} ly" : "");
+        }
+
+        // ------------------------------------------------------------------ side panel
+
+        private void ShowHint()
+        {
+            side.Children.Clear();
+            side.Children.Add(CardHeader("Plan where to go", "Click a system on the map"));
+            side.Children.Add(Kit.Dim("Systems you've visited are the small dots, your plotted route is the dashed line. Places, Guardian sites and landmarks have their own markers, and the circle around you is one jump.", 12.5));
+            side.Children.Add(Kit.Dim("Copy a name, then paste it into the in-game galaxy map search to plot the route.", 12.5));
+        }
+
+        private void ShowMarker(GalaxyMarker m)
+        {
+            side.Children.Clear();
+            side.Children.Add(Chip(m.Kind == "Place" ? "Place" : m.Kind == "Found" ? "Search result" : m.Kind, Look.Surface2, m.Brush ?? Look.Accent));
+            side.Children.Add(T(m.Name, 22, Look.Text, FontWeight.SemiBold));
+            if (!string.IsNullOrEmpty(m.Detail)) side.Children.Add(T(m.Detail, 13, Look.Dim));
+            side.Children.Add(T(DistanceText(m.X, m.Y, m.Z), 13, Look.AccentText, FontWeight.Medium));
+            side.Children.Add(Kit.Dim($"X {m.X:N2} · Y {m.Y:N2} · Z {m.Z:N2}", 11.5));
+            var copy = Btn("⧉  Copy system name", () => CopyName(m.Name), BtnKind.Primary);
+            copy.HorizontalAlignment = HorizontalAlignment.Stretch;
+            side.Children.Add(copy);
+            var more = new WrapPanel();
+            foreach (var b in new[]
+            {
+                Btn("Nearby", () => Shell.Instance.Open<NearbyPage>("exploration", "nearby")?.ShowSearch(m.Name), BtnKind.Soft, "Systems around it with bio, valuable bodies, stations…"),
+                m.Address > 0 ? Btn("Layout ⧉", () => LayoutWindow.Open(m.Address, m.Name), BtnKind.Soft, "Bodies and stations in their own window") : null,
+                Btn("EDSM", () => Open("https://www.edsm.net/en/search/systems/index/name/" + Uri.EscapeDataString(m.Name)), BtnKind.Ghost),
+                Btn("Inara", () => Open("https://inara.cz/elite/starsystem/?search=" + Uri.EscapeDataString(m.Name)), BtnKind.Ghost)
+            }.Where(b => b != null))
+            {
+                b.Margin = new Thickness(0, 0, 6, 6);
+                more.Children.Add(b);
+            }
+
+            side.Children.Add(more);
+            var visited = m.Kind != "Visited" ? VisitedDb.Instance.Get(m.Address, m.Name) : null;
+            if (visited != null) side.Children.Add(Info("you've been here: " + visited.Summary));
+            var info = new StackPanel { Spacing = 6 };
+            side.Children.Add(Sep());
+            side.Children.Add(H("System info", 14));
+            side.Children.Add(info);
+            LoadSide(m, info);
+            NearbyKnown(m.X, m.Y, m.Z, m);
+        }
+
+        private async void LoadSide(GalaxyMarker m, StackPanel info)
+        {
+            sideCts?.Cancel();
+            var my = sideCts = new CancellationTokenSource();
+            var cached = SystemInfoCard.Cached(m.Name);
+            if (cached != null)
+            {
+                SystemInfoCard.Fill(info, cached, false);
+                return;
+            }
+
+            info.Children.Add(Kit.Dim("Loading from Spansh…", 11.5));
+            try
+            {
+                var l = await SystemInfoCard.LoadAsync(m.Name, m.Address, my.Token);
+                if (my.IsCancellationRequested) return;
+                info.Children.Clear();
+                if (l == null)
+                {
+                    SystemInfoCard.PointsOfInterest(info, m.Name);
+                    info.Children.Add(Kit.Dim("Spansh has no data for this system: possibly undiscovered.", 11.5));
+                }
+                else SystemInfoCard.Fill(info, l, false);
+            }
+            catch (OperationCanceledException)
+            {
+                // another system
+            }
+            catch (Exception ex)
+            {
+                if (my.IsCancellationRequested) return;
+                info.Children.Clear();
+                SystemInfoCard.PointsOfInterest(info, m.Name);
+                info.Children.Add(Kit.Dim("Couldn't load: " + ex.GetBaseException().Message, 11.5));
+            }
+        }
+
+        private void ShowPoint(double x, double z)
+        {
+            side.Children.Clear();
+            var y = map.Me?[1] ?? 0;
+            side.Children.Add(CardHeader("Empty space", $"X {x:N0} · Z {z:N0}"));
+            side.Children.Add(T(DistanceText(x, y, z), 13, Look.AccentText, FontWeight.Medium));
+            var radius = Math.Max(10, Math.Min(100, 40 / Math.Max(0.4, map.Bounds.Width > 0 ? 1 : 1)));
+            var find = Btn("Find systems here", () => FindAround(x, y, z, 50), BtnKind.Primary, "Look up real systems within 50 ly of this point (Spansh)");
+            find.HorizontalAlignment = HorizontalAlignment.Stretch;
+            side.Children.Add(find);
+            side.Children.Add(Kit.Dim("Uses your current height in the galaxy (Y). Results appear on the map, ready to copy.", 11.5));
+            NearbyKnown(x, y, z, null);
+        }
+
+        private void NearbyKnown(double x, double y, double z, GalaxyMarker except)
+        {
+            var near = map.Markers.Where(m => m != except && m.Kind != "Visited" || (m != except && m.Kind == "Visited"))
+                          .Select(m => (m, d: Math.Sqrt(Sq(m.X - x) + Sq(m.Y - y) + Sq(m.Z - z))))
+                          .Where(t => t.m != except).OrderBy(t => t.d).Take(8).ToList();
+            if (near.Count == 0) return;
+            side.Children.Add(Sep());
+            side.Children.Add(H("Closest on the map", 14));
+            foreach (var (m, d) in near)
+            {
+                var row = new Tap { Padding = new Thickness(10, 8), CornerRadius = new CornerRadius(12), Normal = Look.Surface2, Child = Dock(T($"{d:N1} ly", 12.5, Look.Dim, FontWeight.Medium, false), V(0, T(m.Name, 13, Look.Text, FontWeight.Medium, false), Kit.Dim(m.Kind == "Visited" ? "visited" : m.Detail ?? m.Kind, 11))) };
+                var marker = m;
+                row.Click += () =>
+                {
+                    map.Selected = marker;
+                    map.Clicked = null;
+                    map.InvalidateVisual();
+                    ShowMarker(marker);
+                };
+                row.Paint();
+                side.Children.Add(row);
+            }
+        }
+
+        // ------------------------------------------------------------------ hover card
+
+        private void OnHover(GalaxyMarker m, Point at)
+        {
+            hovered = m;
+            hoverAt = at;
+            hoverTimer.Stop();
+            if (m == null)
+            {
+                HideHover();
+                return;
+            }
+
+            hoverTimer.Start();
+        }
+
+        private void HideHover()
+        {
+            hoverCts?.Cancel();
+            hoverCard.IsVisible = false;
+        }
+
+        private void ShowHover()
+        {
+            var m = hovered;
+            if (m == null) return;
+            hoverCts?.Cancel();
+            var my = hoverCts = new CancellationTokenSource();
+            var body = new StackPanel { Spacing = 6 };
+            hoverCard.Background = Look.Surface;
+            hoverCard.BorderBrush = Look.Line;
+            hoverCard.BoxShadow = Look.CardShadow;
+            hoverCard.Child = body;
+            Header(body, m);
+            var cached = SystemInfoCard.Cached(m.Name);
+            if (cached != null) SystemInfoCard.Fill(body, cached, true);
+            else body.Children.Add(Kit.Dim("Loading system info…", 11.5));
+            hoverCard.IsVisible = true;
+            Place();
+            if (cached == null) LoadHover(m, body, my);
+        }
+
+        private void Header(StackPanel body, GalaxyMarker m)
+        {
+            body.Children.Add(Dock(Chip(m.Kind == "Place" ? "Place" : m.Kind == "Found" ? "Search result" : m.Kind, Look.Surface2, m.Brush ?? Look.Accent, 10.5), T(m.Name, 16, Look.Text, FontWeight.SemiBold)));
+            body.Children.Add(T(DistanceText(m.X, m.Y, m.Z), 12, Look.AccentText, FontWeight.Medium));
+            if (!string.IsNullOrEmpty(m.Detail) && m.Kind != "Visited") body.Children.Add(Kit.Dim(m.Detail, 11.5));
+            var visited = VisitedDb.Instance.Get(m.Address, m.Name);
+            if (visited != null) body.Children.Add(Kit.Dim("You: " + visited.Summary, 11.5));
+        }
+
+        private async void LoadHover(GalaxyMarker m, StackPanel body, CancellationTokenSource my)
+        {
+            try
+            {
+                var l = await SystemInfoCard.LoadAsync(m.Name, m.Address, my.Token);
+                if (my.IsCancellationRequested || hovered != m) return;
+                body.Children.RemoveAt(body.Children.Count - 1);
+                if (l == null) body.Children.Add(Kit.Dim("Spansh has no data: possibly undiscovered.", 11.5));
+                else SystemInfoCard.Fill(body, l, true);
+                Place();
+            }
+            catch (OperationCanceledException)
+            {
+                // moved on
+            }
+            catch (Exception ex)
+            {
+                if (my.IsCancellationRequested || body.Children.Count == 0) return;
+                body.Children.RemoveAt(body.Children.Count - 1);
+                body.Children.Add(Kit.Dim("Couldn't load system info: " + ex.GetBaseException().Message, 11.5));
+                Place();
+            }
+        }
+
+        /// <summary>Next to the marker, flipped / clamped to stay inside the map.</summary>
+        private void Place()
+        {
+            hoverCard.Measure(new Size(hoverCard.Width, double.PositiveInfinity));
+            var w = hoverCard.Width;
+            var h = hoverCard.DesiredSize.Height;
+            var areaW = map.Bounds.Width;
+            var areaH = map.Bounds.Height;
+            var x = hoverAt.X + 18;
+            if (x + w > areaW - 8) x = hoverAt.X - 18 - w;
+            var y = hoverAt.Y - 24;
+            y = Math.Max(8, Math.Min(y, areaH - h - 8));
+            Canvas.SetLeft(hoverCard, Math.Max(8, x));
+            Canvas.SetTop(hoverCard, y);
+        }
+
+        private void CopyName(string name)
+        {
+            Copy(this, name);
+            subtitle = $"\"{name}\" copied: paste it into the galaxy map search in game";
+            NotifyHeader();
+        }
+
+        // ------------------------------------------------------------------ search
+
+        private async void Find(string text)
+        {
+            text = text?.Trim();
+            if (string.IsNullOrEmpty(text)) return;
+            var hit = map.Markers.FirstOrDefault(m => string.Equals(m.Name, text, StringComparison.OrdinalIgnoreCase)) ??
+                      map.Markers.Where(m => m.Name != null && m.Name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0).OrderBy(m => m.Name.Length).FirstOrDefault();
+            if (hit == null)
+            {
+                subtitle = $"Looking up \"{text}\"…";
+                NotifyHeader();
+                try
+                {
+                    await Edsm.FetchCoordinatesAsync(new[] { text });
+                }
+                catch
+                {
+                    // shown below
+                }
+
+                var c = Edsm.CachedCoordinates(text);
+                if (c == null)
+                {
+                    subtitle = $"\"{text}\" isn't known (check the spelling, or the system may be undiscovered)";
+                    NotifyHeader();
+                    return;
+                }
+
+                hit = new GalaxyMarker { Name = text, X = c[0], Y = c[1], Z = c[2], Kind = "Found", Detail = "search result", Brush = Look.Purple };
+                found.Add(hit);
+                Refresh();
+            }
+
+            map.Selected = hit;
+            map.Clicked = null;
+            map.CenterOn(hit.X, hit.Z, Math.Max(0.5, 0.0));
+            ShowMarker(hit);
+        }
+
+        private async void FindAround(double x, double y, double z, double radius)
+        {
+            cts?.Cancel();
+            var my = cts = new CancellationTokenSource();
+            subtitle = $"Finding systems within {radius:0} ly of that point…";
+            NotifyHeader();
+            try
+            {
+                var (systems, _) = await Spansh.SearchSystemsAsync(null, new[] { x, y, z }, radius, 60, my.Token);
+                if (my.IsCancellationRequested) return;
+                found.RemoveAll(f => f.Detail != "search result");
+                foreach (var s in systems.Where(s => s.Coords != null))
+                    found.Add(new GalaxyMarker { Name = s.Name, X = s.Coords[0], Y = s.Coords[1], Z = s.Coords[2], Kind = "Found", Address = s.Id64, Brush = Look.Purple,
+                        Detail = $"{s.MainStar ?? "?"} · {s.BodyCount} bodies" + (s.BioSignals > 0 ? $" · {s.BioSignals} bio" : "") + (s.ValuableBodies > 0 ? $" · {s.ValuableBodies} valuable" : "") + (s.Population > 0 ? " · populated" : "") });
+                Refresh();
+                subtitle = systems.Count == 0 ? "No known systems there: try somewhere closer to stars or a bigger zoom" : $"{systems.Count} systems found near that point: click one to copy its name";
+                NotifyHeader();
+                if (systems.Count > 0) NearbyKnown(x, y, z, null);
+            }
+            catch (OperationCanceledException)
+            {
+                // newer search
+            }
+            catch (Exception ex)
+            {
+                subtitle = "Search failed: " + ex.GetBaseException().Message;
+                NotifyHeader();
+            }
+        }
+    }
+}

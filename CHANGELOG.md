@@ -1,0 +1,132 @@
+# Changelog
+
+All notable changes to ED Toolbox 2. Newest first.
+
+## 2.2.40
+- **New: Contacts overlay**: what's around you without opening the contacts panel.
+  - **Ships**: ships you targeted (pilot, bounty, Wanted), who scanned, interdicted or attacked you, and who spoke in local chat.
+  - **Signals in this system**: stations, carriers, conflict zones, resource sites, signal sources with time left and threat, installations.
+  - Each group can be switched off.
+
+## 2.2.39
+- Overlay size slider keeps the overlay on screen: it grows away from the screen edge and is pulled back if it hangs over.
+
+## 2.2.38
+- 🐞 Two overlays in the same spot swapped places on top every second (flicker). Only other programs' windows now count as covering an overlay.
+- 🐞 Overlays hanging over a screen edge are pulled back in.
+- Each overlay gets its own default spot; overlays saved on top of each other are separated once.
+
+## 2.2.37
+- **Much faster start**: materials are read from your last login on, not the whole journal history.
+- Overlays start after the journals are read and redraw at most ~4×/s.
+- The start screen always updates and opens within 8 s of the journals being read (45 s maximum, was 2 minutes).
+- Whole-history scans (visited systems, Codex, engineers, statistics) run after the first load.
+- Startup timings are written to `startup-log.txt`.
+- 🐞 Start screen hung at 0% for up to 2 minutes.
+
+## 2.2.36
+- Module prices everywhere in Outfitting: slot tiles, shop tiles, module panel, hover card, and stored modules (what you paid).
+
+## 2.2.35
+- 🐞 Target overlay followed the main ED Toolbox window (e.g. to a second monitor) even when locked.
+- 🐞 Exploration overlay could end up off-screen.
+
+## 2.2.34
+- Overlays fade when you look at a cockpit panel, and on maps and menus (per overlay).
+- Overlays stick to the game window (windowed mode, resolution changes).
+
+## 2.2.33
+- **Customisable overlays**: remove, reorder and add info blocks.
+  - New blocks: location, fuel & jump, cargo, route, legal & bounties, credits, missions, Powerplay, system faction, clock.
+  - Target overlay: switch each detail on or off.
+
+## 2.2.32
+- **Overlay appearance**:
+  - 7 preset themes and 4 layouts (Panel, Card, Bracket, Minimal)
+  - glass transparency
+  - 8 custom colours
+  - a **Match HUD colours** slider (from EDHM or the game's colour matrix)
+
+## 2.2.31
+- **New: Target overlay**: info about the ship, station, body or next system you lock.
+- All overlays restyled like the game's side panels.
+- New **Commander → Overlays** tab with live previews.
+
+## 2.2.30
+- **Exploration overlay**: body names (A 2, 3 d 1…) for bodies worth mapping and exobiology; green = to do, red = done.
+- **Route survey**: body names with exobiology and DSS credits per system; possibly undiscovered systems are marked.
+- **New payout formula**: first discovery ×2.6, first mapping, Odyssey and efficiency bonuses, ×5 first footfall.
+- 🐞 Route survey didn't follow a re-plotted route.
+
+## 2.2.29
+- Module stats show stock → engineered values.
+- 🐞 Hover cards were unreadable (light text on a light background).
+
+## 2.2.28
+- **New: Missions** (Commander → Missions):
+  - active missions with expiry warnings, destination, and cargo and passenger progress
+  - massacre stacks
+  - history
+- **New: Community goals**: contribution, top % band, tier, bonus.
+- Missions and Community goals tiles on the Overview.
+
+## 2.2.27
+- HUD colours: live preview and change tracking (undo one, undo last, revert all).
+- Outfitting: slot tiles show engineered values; size badges like in game (S/M/L/H, 0, MILITARY / LIMITED).
+- 🐞 Armour slot showed no modules.
+
+## 2.2.26
+- 🐞 Powerplay didn't recognise "A. Lavigny-Duval".
+- 🐞 Powerplay rank now comes from the game.
+
+## 2.2.25
+- **New: Powerplay tab**: rank, merits, next rank, perks, module unlocks, all ranks.
+- Galaxy map **Powerplay layer** with power filter.
+- **New: HUD colours (EDHM)**:
+  - theme editor; apply to the game (then press F11)
+  - import/export EDHM-UI themes
+  - backups, and the game's colour matrix
+- Controls moved under Commander.
+
+## 2.2.24
+- "This system" tile:
+  - government, allegiance, security, faction state
+  - your reputation, Powerplay
+  - bounties, fines and vouchers
+  - traders, brokers, nearest Interstellar Factors
+- System details window.
+
+## 2.2.23
+- Engineer window: every module's blueprints, effects, materials per grade and experimental effects.
+
+## 2.2.3 – 2.2.22: core features
+- **Start and Overview**:
+  - loading screen with progress
+  - customisable Overview
+  - live credits, fuel, cargo, legal state, destination
+- **Engineering**:
+  - materials grouped by type and grade
+  - blueprints grouped six ways
+  - engineer unlock guides and unlock tree
+  - pinned blueprint plans G1–G5 + experimental
+- **Outfitting**:
+  - drag & drop ship builder with slot rules, stock vs engineered values and live stats
+  - stored modules
+  - suits & weapons planner
+- **Exploration**:
+  - system detail windows, exobiology values, points of interest
+  - route survey highlights
+  - Codex: who was first, logged filters
+- **Colonisation**:
+  - planner and haul lists, shared with your squadron
+  - Frontier login
+- **Squadron and carrier**:
+  - Squadron tab
+  - carrier hangar with ship builds
+- 🐞 Credits shown wrong for some commanders.
+- 🐞 Outfitting search showed every module.
+- 🐞 Mining overlay went behind the game in borderless mode.
+
+## 2.0
+- Complete rewrite of the EDEngineer mod as a standalone app (Avalonia / .NET 8).
+- Dark and light themes, UI scaling, pop-out windows, search everything; live journal reading.

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework><LangVersion>latest</LangVersion><Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems><GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AssemblyName>EDToolbox.Core</AssemblyName><NoWarn>CS0067;CS0618;CS0168;CS0169;CS0414;CS0649;SYSLIB0014;CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Engine/*.cs" />
+    <Compile Include="Models/**/*.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <Reference Include="NodaTime"><HintPath>$(MSBuildThisFileDirectory)../../lib/NodaTime.dll</HintPath></Reference>
+    <EmbeddedResource Include="Resources/*.json" LogicalName="EDEngineer.Outfitting.Resources.%(Filename).json" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,134 @@
+# ED Toolbox 2 — Features
+
+A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to the EDEngineer mod. Built with Avalonia / .NET 8, with a dark, modern UI. It reads your journals live, so everything updates while you play.
+
+## Overview
+- A dashboard you can customise: drag tiles, resize them, add and remove them
+- Credits, earnings, jumps and unsold data stat tiles, with sparklines and week-on-week change
+- Live status from Status.json: credits, fuel, cargo, legal state and destination
+- **This system tile:**
+  - Bodies, values and signals
+  - Government, allegiance, security and faction state
+  - Your reputation and Powerplay
+  - Your bounties, fines and vouchers to cash in
+  - Material traders, tech brokers and the nearest Interstellar Factors
+  - Click any of it for a detailed window
+- Activity chart, commander card, materials, route, exobiology, Codex, carrier, market and mining tiles
+- A loading screen with progress while your journals are read
+
+## Engineering
+- **Materials:**
+  - Raw, manufactured, encoded and suit & weapon materials, with real journal counts
+  - Default grouping by type and grade, and other groupings
+- **Blueprints:**
+  - Group by type, engineer, unlocked, requirements, have/need materials, or grade
+  - A shopping list, with "Shopping list +"
+- **Engineers:**
+  - Unlock steps with guides, reputation, who introduces whom, and an unlock tree
+  - Pin a blueprint up to any grade (G1–G5) plus an experimental effect, and see the total materials with have/missing on hover
+  - **Engineer window:**
+    - Every module they offer
+    - Each blueprint's effects and a short explanation
+    - Materials per grade with what you have
+    - All experimental effects, with their effects and costs
+
+## Outfitting
+- **Module prices everywhere**; engineered values and in-game size badges on every slot
+- **Ship builder:**
+  - Module tiles you drag into slots; size, slot type and shield-mass limits are enforced
+  - Word search
+  - Hover for stock vs engineered values (by grade and experimental)
+  - Live changes to power, DPS, shields, jump range and more
+- **Stored modules:**
+  - Where every module is stored (copyable location) and transfer info
+  - Engineering and experimental effects
+  - Filters and groupings
+- **Suits & weapons planner:** imports your loadouts from the journal
+
+## Exploration
+- **This system:** bodies, values, signals, first discoveries and mapping
+- **Route survey:**
+  - Highlights systems with valuable bodies, exobiology, or both
+  - Shows which bodies they are
+  - FSS % from Spansh and your own scan %
+- **Nearby:** systems around you with filters (bio, valuables, traders, brokers, Interstellar Factors, Powerplay…)
+- **Places, Guardian sites and landmarks**
+- **System detail windows:** geo and bio signals with values, valuable bodies, ring hotspots, stars, and stations with their services
+
+## Surface
+- Exobiology predictions with values and the first-footfall bonus
+- SRV and settlements
+- Guardian sites
+
+## Colonisation
+- **System planner** (inspired by Raven Colonial): tier points, facility effects and the commodities you need
+- **Haul lists** you can tick off, name and save, with "Shopping list +"
+- **Shared haul lists:** squadron members edit the same list at once through a shared folder
+- **Construction tracking**
+- **Frontier account (CAPI) login** to use your game data
+
+## Galaxy map
+- Visited systems, your plotted route, places, Guardian sites, landmarks and search results
+- Click a system for info, points of interest, Powerplay and stations
+- **Powerplay layer:** who controls which systems, coloured per power, with a filter for one power or "my power"
+- Copy system names for the in-game galaxy map
+
+## Codex
+- Your Codex entries, with filters: all, logged by me, not logged yet, new
+- Click a find for its location, distance, body, and who discovered or mapped it first
+- Statistics
+
+## Carrier
+- Fleet carrier and squadron carrier: fuel, jumps, storage, cargo and trade orders
+- **Hangar:** your ships, where they're docked, and their builds with engineering. Click a ship for its cargo, jump range, power, DPS and shields
+
+## Squadron
+- Members, ranks, carriers and ships, shared through a common folder
+- Who is docked on the squadron carrier, and where everyone else is (copyable)
+
+## Market & mining
+- Market prices; buy and sell searches near you
+- Mining tracker and an in-game overlay that stays on top in borderless mode
+
+## Powerplay
+- **Your standing:** power, rank, merits and next rank, with merits to go and the reward
+- **Perks:** your power's bonuses as tiles
+- **Modules:** module unlocks with ranks and progress
+- **Ranks:** every rank with its merits and reward, filterable
+- **Systems:** the systems you've visited for each power
+
+## In-game overlays
+- **Target**:
+  - **Ship**: pilot, bounty, legal status, shields, hull, subsystem.
+  - **Station**: pads, services, traders, shipyard.
+  - **Body**: value with bonuses, bio, gravity.
+  - **Next system**: star, bodies, value.
+- **Contacts**:
+  - ships you targeted, that scanned or interdicted you, or spoke in local
+  - stations, carriers, conflict zones, resource sites, signal sources with time left
+- **Exploration**: bodies worth mapping or sampling (green to do / red done), system value now → up to, next jump.
+- **Surface / exobiology** and **Mining**.
+- **Customisable**: add, remove and reorder info blocks (fuel, route, cargo, missions, legal, Powerplay, faction, clock…), and hide single details.
+- **Appearance**: 7 themes, 4 layouts, custom colours, **Match HUD colours** slider.
+- **Behaviour**: fade when looking at cockpit panels or maps, stick to the game window, stay on screen, Move/Lock, size and opacity.
+
+## Commander
+- **Profile:** ranks, reputation and Inara lookup
+- **Missions:** active missions, massacre stacks, cargo progress, expiry warnings, history; **community goals** with contribution and tier
+- **HUD colours (EDHM):**
+  - Edit EDHM themes: colours, brightness and modes, 760 settings
+  - Apply them to the game, then press F11
+  - Import EDHM-UI themes (zip, ThemeSettings.json or the older ini themes) and export zips that EDHM-UI can import
+  - Automatic backups of your current HUD, with restore
+  - The game's own HUD colour matrix editor, with a preview (no mod needed)
+  - Live preview of the cockpit in your theme, and change tracking with undo
+- **Controls:** back up, restore, import and export your key bindings
+
+## General
+- Dark and light themes, UI scaling, and pop-out windows for any page
+- Search everything from the header
+- English UI, no popups; all counts come from your real journals
+- Data from your journals, Spansh, EDSM, Raven Colonial and Frontier CAPI; Inara support is waiting for API approval
+
+## Credits
+EDHM by psychicEgg and EDHM-UI by Blue Mystic (theme template, GPL-3.0). Colonisation costs data from SrvSurvey (GPL-3.0). Thanks to the Spansh, EDSM, Raven Colonial and Inara projects.

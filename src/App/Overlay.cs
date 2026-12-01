@@ -1,0 +1,1364 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using EDEngineer.Outfitting.Engine;
+using Newtonsoft.Json;
+using static EDToolbox.Kit;
+
+namespace EDToolbox
+{
+    public class OverlayConfig
+    {
+        public bool Enabled { get; set; }
+        public int? X { get; set; }
+        public int? Y { get; set; }
+        public double Scale { get; set; } = 1.0;
+        public double Opacity { get; set; } = 0.92;
+        public bool OnlyWhenElite { get; set; } = true;
+
+        /// <summary>Fade out while you look at a cockpit panel (left / right / comms / role), when the HUD swings away.</summary>
+        public bool HideOnPanels { get; set; } = true;
+
+        /// <summary>Fade out on the galaxy / system map, station menus, FSS, surface scanner and Codex (null = per overlay default).</summary>
+        public bool? HideOnMaps { get; set; }
+
+        /// <summary>Keep the position relative to the game window (windowed mode, resolution changes).</summary>
+        public bool FollowWindow { get; set; } = true;
+        public double? RelX { get; set; }
+        public double? RelY { get; set; }
+        public int RelVersion { get; set; }
+
+        /// <summary>Blocks shown, in order (null = the overlay's defaults).</summary>
+        public List<string> Items { get; set; }
+
+        /// <summary>Details switched off (e.g. "Shipyard", "Faction").</summary>
+        public List<string> HiddenFields { get; set; } = new List<string>();
+    }
+
+    /// <summary>
+    /// Transparent, always-on-top, click-through window over the game (Elite in Borderless or Windowed mode; VR headsets
+    /// don't show desktop windows). "Move" makes it draggable; position, size and opacity are remembered.
+    /// </summary>
+    public class OverlayWindow : Window
+    {
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x08000000;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
+        private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_NOOWNERZORDER = 0x200;
+        private const uint GW_HWNDPREV = 3, EVENT_SYSTEM_FOREGROUND = 0x0003, WINEVENT_OUTOFCONTEXT = 0;
+
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+        [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+        private WinEventProc foregroundProc;
+        private IntPtr foregroundHook;
+
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        private readonly Action<StackPanel> fill;
+        private readonly string id;
+        private readonly StackPanel panel = new StackPanel { Spacing = 2, MinWidth = 270, MaxWidth = 520 };
+        private readonly Border frame, hint;
+        private readonly LayoutTransformControl scaler;
+        private readonly DispatcherTimer timer;
+        private bool moving;
+        private IntPtr lastForeground;
+        private bool lastIsElite;
+        private static IntPtr eliteWindow; // the real game window, never one of ours
+        public OverlayConfig Config { get; }
+
+        public static readonly IBrush Ink = new SolidColorBrush(Color.FromRgb(0xC9, 0xE8, 0xEE));
+        public static readonly IBrush InkDim = new SolidColorBrush(Color.FromRgb(0x84, 0xA8, 0xB0));
+        public static readonly IBrush InkGood = new SolidColorBrush(Color.FromRgb(0x5C, 0xE0, 0xA2));
+        public static readonly IBrush InkLine = new SolidColorBrush(Color.FromRgb(0x36, 0xB8, 0x8C));
+        public static readonly FontFamily Mono = new FontFamily("Cascadia Mono, Consolas, Lucida Console, monospace");
+        public static readonly IBrush InkBad = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B));
+        public static readonly IBrush InkGold = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x5A));
+        public static readonly IBrush InkPurple = new SolidColorBrush(Color.FromRgb(0xC9, 0x9B, 0xFF));
+
+        public OverlayWindow(string id, OverlayConfig config, Action<StackPanel> fill)
+        {
+            this.fill = fill;
+            Config = config;
+            Title = "ED Toolbox overlay " + id;
+            SystemDecorations = SystemDecorations.None;
+            TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+            Background = Brushes.Transparent;
+            Topmost = true;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            CanResize = false;
+            SizeToContent = SizeToContent.WidthAndHeight;
+            FontFamily = Font;
+            Opacity = Math.Max(0.2, Math.Min(1, config.Opacity));
+
+            hint = new Border { Background = Look.Accent, CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3), Margin = new Thickness(0, 0, 0, 6), IsVisible = false, Child = T("⠿ Drag me, then press \"Lock\" in ED Toolbox", 11.5, Look.OnAccent, FontWeight.SemiBold, false) };
+            // the look of the game's own side panels by default; colours and layout come from OverlayStyle
+            frame = new Border();
+            OverlayStyle.Decorate(frame, hint, panel);
+            scaler = new LayoutTransformControl { Child = frame, LayoutTransform = new ScaleTransform(config.Scale, config.Scale) };
+            scaler.Transitions = new Avalonia.Animation.Transitions { new Avalonia.Animation.DoubleTransition { Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(140) } };
+            this.id = id;
+            Content = scaler;
+
+            Opened += (s, e) =>
+            {
+                if (config.X == null || config.Y == null)
+                {
+                    var spot = DefaultSpot();
+                    config.X = spot.X;
+                    config.Y = spot.Y;
+                }
+
+                Position = new PixelPoint(config.X.Value, config.Y.Value);
+                KeepOnScreen();
+                ApplyStyles();
+                timer.Start();
+            };
+            PointerPressed += (s, e) =>
+            {
+                if (!moving) return;
+                BeginMoveDrag(e);
+                // after the drag: don't leave it hanging over a screen edge
+                DispatcherTimer.RunOnce(() => KeepOnScreen(true), TimeSpan.FromMilliseconds(200));
+            };
+            PositionChanged += (s, e) =>
+            {
+                if (!moving) return;
+                Config.X = Position.X;
+                Config.Y = Position.Y;
+            };
+
+            timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += (s, e) =>
+            {
+                Housekeeping();
+                // signal sources count down and ships age out: redraw contacts every few seconds
+                if (++ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Any(k => k.StartsWith("contacts.") || k == "x.clock")) Changed();
+            };
+            Opened += (s, e) => HookForeground();
+            Closed += (s, e) =>
+            {
+                if (foregroundHook != IntPtr.Zero && OperatingSystem.IsWindows()) UnhookWinEvent(foregroundHook);
+                foregroundHook = IntPtr.Zero;
+                timer.Stop();
+                LiveJournal.Instance.Changed -= Changed;
+                LiveJournal.Instance.StatusChanged -= Changed;
+                TargetTracker.Instance.Changed -= Changed;
+                ContactsTracker.Instance.Changed -= Changed;
+                OverlayContent.Updated -= Changed;
+                OverlayStyle.Changed -= Restyle;
+            };
+            LiveJournal.Instance.Changed += Changed;
+            LiveJournal.Instance.StatusChanged += Changed;
+            TargetTracker.Instance.Changed += Changed;
+            ContactsTracker.Instance.Changed += Changed;
+            OverlayContent.Updated += Changed;
+            OverlayStyle.Changed += Restyle;
+            Refresh();
+        }
+
+        private int ticks;
+        private bool refreshPending;
+        private DateTime lastRefresh;
+
+        /// <summary>Many events can arrive at once (e.g. while journals load): redraw at most about 4 times a second.</summary>
+        private void Changed()
+        {
+            if (refreshPending) return;
+            refreshPending = true;
+            var wait = Math.Max(0, 250 - (DateTime.UtcNow - lastRefresh).TotalMilliseconds);
+            Dispatcher.UIThread.Post(() => DispatcherTimer.RunOnce(() =>
+            {
+                refreshPending = false;
+                lastRefresh = DateTime.UtcNow;
+                Refresh();
+            }, TimeSpan.FromMilliseconds(Math.Max(1, wait))), DispatcherPriority.Background);
+        }
+
+        private void Restyle() => Ui(() =>
+        {
+            OverlayStyle.Decorate(frame, hint, panel);
+            if (moving)
+            {
+                frame.BorderBrush = Look.Accent;
+                frame.BorderThickness = new Thickness(2);
+            }
+
+            Refresh();
+        });
+
+        public bool Moving
+        {
+            get => moving;
+            set
+            {
+                moving = value;
+                hint.IsVisible = value;
+                OverlayStyle.Decorate(frame, hint, panel);
+                if (value)
+                {
+                    frame.BorderBrush = Look.Accent;
+                    frame.BorderThickness = new Thickness(2);
+                }
+                ApplyStyles();
+                if (!value)
+                {
+                    RememberRelative();
+                    OverlayManager.Save();
+                }
+                Housekeeping();
+            }
+        }
+
+        public void SetScale(double scale)
+        {
+            // remember which edge it hugs, so it grows away from the screen edge instead of off the screen
+            var screen = Screens?.ScreenFromWindow(this);
+            var px = screen?.Scaling ?? 1;
+            var right = Position.X + (int)(Bounds.Width * px);
+            var hugsRight = screen != null && right > screen.Bounds.Right - 120;
+            var bottom = Position.Y + (int)(Bounds.Height * px);
+            var hugsBottom = screen != null && bottom > screen.Bounds.Bottom - 120;
+            Config.Scale = scale;
+            scaler.LayoutTransform = new ScaleTransform(scale, scale);
+            scaler.InvalidateMeasure();
+            InvalidateMeasure();
+            DispatcherTimer.RunOnce(() =>
+            {
+                var w = (int)(Bounds.Width * px);
+                var h = (int)(Bounds.Height * px);
+                var pos = Position;
+                if (hugsRight) pos = new PixelPoint(right - w, pos.Y);
+                if (hugsBottom) pos = new PixelPoint(pos.X, bottom - h);
+                if (pos != Position) Position = pos;
+                KeepOnScreen(true);
+            }, TimeSpan.FromMilliseconds(120));
+        }
+
+        public void SetOpacity(double opacity)
+        {
+            Config.Opacity = opacity;
+            Opacity = opacity;
+        }
+
+        private IntPtr Handle => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+
+        private void ApplyStyles()
+        {
+            if (!OperatingSystem.IsWindows() || Handle == IntPtr.Zero) return;
+            var ex = GetWindowLong(Handle, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+            ex = moving ? ex & ~WS_EX_TRANSPARENT : ex | WS_EX_TRANSPARENT;
+            SetWindowLong(Handle, GWL_EXSTYLE, ex);
+        }
+
+        private void Refresh()
+        {
+            if (!LiveJournal.Instance.Loaded && !moving)
+            {
+                // nothing sensible to show until the history is read; try again shortly
+                panel.Children.Clear();
+                Housekeeping();
+                DispatcherTimer.RunOnce(Changed, TimeSpan.FromMilliseconds(700));
+                return;
+            }
+
+            try
+            {
+                panel.Children.Clear();
+                lock (LiveJournal.Instance.Sync) fill(panel);
+                if (panel.Children.Count == 0 && moving) panel.Children.Add(OverlayContent.Line("(nothing to show right now)", 12, InkDim));
+            }
+            catch (Exception ex)
+            {
+                panel.Children.Clear();
+                panel.Children.Add(OverlayContent.Line("overlay error: " + ex.Message, 11, InkBad));
+            }
+
+            Housekeeping();
+        }
+
+        private bool EliteInFront()
+        {
+            if (!OperatingSystem.IsWindows()) return true;
+            var fg = GetForegroundWindow();
+            if (fg == lastForeground) return lastIsElite;
+            lastForeground = fg;
+            lastIsElite = false;
+            try
+            {
+                GetWindowThreadProcessId(fg, out var pid);
+                if (pid == (uint)Environment.ProcessId) lastIsElite = true; // our own windows: keep visible while setting up
+                else
+                {
+                    using (var p = Process.GetProcessById((int)pid)) lastIsElite = p.ProcessName.StartsWith("EliteDangerous", StringComparison.OrdinalIgnoreCase);
+                    if (lastIsElite) eliteWindow = fg;
+                }
+            }
+            catch
+            {
+                lastIsElite = false;
+            }
+
+            return lastIsElite;
+        }
+
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        /// <summary>The game's window rectangle (null when it isn't running or not on Windows). Only Elite's own window counts.</summary>
+        private static PixelRect? GameRect()
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            try
+            {
+                var h = eliteWindow;
+                if (h == IntPtr.Zero || !IsWindowVisible(h))
+                {
+                    h = IntPtr.Zero;
+                    foreach (var name in new[] { "EliteDangerous64", "EliteDangerous" })
+                        foreach (var pr in Process.GetProcessesByName(name))
+                            using (pr)
+                                if (h == IntPtr.Zero && pr.MainWindowHandle != IntPtr.Zero)
+                                    h = pr.MainWindowHandle;
+                    eliteWindow = h;
+                }
+
+                if (h == IntPtr.Zero || !GetWindowRect(h, out var r) || r.Right - r.Left < 400 || r.Bottom - r.Top < 300) return null;
+                return new PixelRect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Each overlay's own default spot on the right of the main screen, stacked so they never overlap.</summary>
+        private PixelPoint DefaultSpot()
+        {
+            var area = Screens?.Primary?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080);
+            var width = Math.Max(300, (int)(Bounds.Width * (Screens?.Primary?.Scaling ?? 1)));
+            // contacts sit on the left, like the game's contacts panel; the rest stack on the right
+            if (id == OverlayContent.ContactsId) return new PixelPoint(area.X + 40, area.Y + (int)(area.Height * 0.18));
+            var slot = id == OverlayContent.TargetId ? 0 : id == OverlayContent.ExploreId ? 1 : id == OverlayContent.SrvId ? 2 : 3;
+            return new PixelPoint(Math.Max(area.X, area.Right - width - 40), area.Y + (int)(area.Height * (0.08 + 0.22 * slot)));
+        }
+
+        /// <summary>Keeps the overlay on a monitor: back to its own spot when it's off every screen, nudged in when it hangs over an edge.</summary>
+        private void KeepOnScreen(bool evenWhileMoving = false)
+        {
+            var screens = Screens?.All;
+            if (screens == null || screens.Count == 0 || moving && !evenWhileMoving) return;
+            var scale = Screens.ScreenFromWindow(this)?.Scaling ?? 1;
+            var size = new PixelSize(Math.Max(60, (int)(Bounds.Width * scale)), Math.Max(40, (int)(Bounds.Height * scale)));
+            var me = new PixelRect(Position, size);
+            var screen = screens.FirstOrDefault(sc => sc.Bounds.Intersects(new PixelRect(me.X + 20, me.Y + 10, 40, 20)));
+            PixelPoint pos;
+            if (screen == null) pos = DefaultSpot();
+            else
+            {
+                // hanging over the right / bottom edge: pull it in
+                var b = screen.Bounds;
+                var x = Math.Min(Math.Max(me.X, b.X), Math.Max(b.X, b.Right - size.Width));
+                var y = Math.Min(Math.Max(me.Y, b.Y), Math.Max(b.Y, b.Bottom - size.Height));
+                pos = new PixelPoint(x, y);
+            }
+
+            if (pos == Position) return;
+            Position = pos;
+            Config.X = pos.X;
+            Config.Y = pos.Y;
+            if (screen == null) Config.RelX = Config.RelY = null;
+            OverlayManager.Save();
+        }
+
+        /// <summary>Remembers where the overlay sits inside the game window (called when you lock it after moving).</summary>
+        public void RememberRelative()
+        {
+            var g = GameRect();
+            if (g == null) return;
+            Config.RelX = (Position.X - g.Value.X) / (double)g.Value.Width;
+            Config.RelY = (Position.Y - g.Value.Y) / (double)g.Value.Height;
+        }
+
+        private void FollowGame()
+        {
+            if (moving || !Config.FollowWindow) return;
+            var g = GameRect();
+            if (g == null) return;
+            if (Config.RelX == null || Config.RelY == null)
+            {
+                // first time we see the game: remember where the overlay sits inside it
+                RememberRelative();
+                OverlayManager.Save();
+                return;
+            }
+
+            var pos = new PixelPoint(g.Value.X + (int)Math.Round(Config.RelX.Value * g.Value.Width), g.Value.Y + (int)Math.Round(Config.RelY.Value * g.Value.Height));
+            if (pos != Position) Position = pos;
+        }
+
+        /// <summary>Settings from 2.2.34 measured positions against ED Toolbox's own window: forget those once.</summary>
+        public static void FixOldRelativePositions(OverlayConfig c)
+        {
+            if (c.RelVersion >= 2) return;
+            c.RelX = c.RelY = null;
+            c.RelVersion = 2;
+        }
+
+        /// <summary>Is the game showing something the HUD isn't on (a cockpit panel, a map, a menu)?</summary>
+        private bool GameLooksAway()
+        {
+            var focus = LiveJournal.Instance.Status?.GuiFocus ?? 0;
+            if (focus >= 1 && focus <= 4) return Config.HideOnPanels;
+            if (focus >= 5) return Config.HideOnMaps ?? id != OverlayContent.ExploreId;
+            return false;
+        }
+
+        private void Housekeeping()
+        {
+            var show = moving || (panel.Children.Count > 0 && (!Config.OnlyWhenElite || EliteInFront()));
+            if (show != IsVisible)
+            {
+                if (show) Show();
+                else Hide();
+            }
+
+            if (!show) return;
+            // fade with the HUD instead of hanging in front of a panel you turned to
+            scaler.Opacity = !moving && GameLooksAway() ? 0 : 1;
+            FollowGame();
+            KeepOnScreen();
+            KeepOnTop(false);
+        }
+
+        /// <summary>
+        /// Keeps the overlay above the game. Borderless games are often "topmost" themselves and win the z-order when
+        /// they're activated, so when the game (or any window) is above us, we drop out of the topmost band and come
+        /// back in on top of it. Never takes focus.
+        /// </summary>
+        private void KeepOnTop(bool force)
+        {
+            if (!OperatingSystem.IsWindows() || Handle == IntPtr.Zero || !IsVisible) return;
+            var fg = GetForegroundWindow();
+            var covered = force;
+            if (!covered && fg != IntPtr.Zero && fg != Handle)
+            {
+                // is the foreground window above us? walk up from our window (bounded)
+                // our own windows (other overlays, ED Toolbox) never count: otherwise two overlays take turns on top and flicker
+                GetWindowThreadProcessId(fg, out var fgPid);
+                if (fgPid != (uint)Environment.ProcessId)
+                {
+                    var w = Handle;
+                    for (var i = 0; i < 400 && (w = GetWindow(w, GW_HWNDPREV)) != IntPtr.Zero; i++)
+                        if (w == fg)
+                        {
+                            covered = true;
+                            break;
+                        }
+                }
+            }
+
+            const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+            if (covered) SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+
+        private void HookForeground()
+        {
+            if (!OperatingSystem.IsWindows() || foregroundHook != IntPtr.Zero) return;
+            foregroundProc = (h, ev, hwnd, o, c, t, time) => Dispatcher.UIThread.Post(() =>
+            {
+                Housekeeping();
+                // the game finishes raising itself a moment after it's activated: check again shortly after
+                DispatcherTimer.RunOnce(() => KeepOnTop(true), TimeSpan.FromMilliseconds(250));
+                DispatcherTimer.RunOnce(() => KeepOnTop(false), TimeSpan.FromMilliseconds(1000));
+            });
+            foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+
+    /// <summary>The overlays and their settings (overlays.json in the ED Toolbox data folder).</summary>
+    public static class OverlayManager
+    {
+        private static Dictionary<string, OverlayConfig> configs;
+        private static readonly Dictionary<string, OverlayWindow> windows = new Dictionary<string, OverlayWindow>();
+        private static readonly Dictionary<string, Action<StackPanel>> fills = new Dictionary<string, Action<StackPanel>>();
+        private static string FilePath => Path.Combine(BuildStore.Folder, "toolbox-overlays.json");
+
+        public static OverlayConfig Config(string id)
+        {
+            if (configs == null)
+            {
+                try
+                {
+                    configs = File.Exists(FilePath) ? JsonConvert.DeserializeObject<Dictionary<string, OverlayConfig>>(File.ReadAllText(FilePath)) : null;
+                }
+                catch
+                {
+                    configs = null;
+                }
+
+                configs ??= new Dictionary<string, OverlayConfig>();
+            }
+
+            if (!configs.TryGetValue(id, out var c)) configs[id] = c = new OverlayConfig { RelVersion = 2 };
+            OverlayWindow.FixOldRelativePositions(c);
+            return c;
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(BuildStore.Folder);
+                File.WriteAllText(FilePath, JsonConvert.SerializeObject(configs, Formatting.Indented));
+            }
+            catch
+            {
+                // best effort
+            }
+        }
+
+        public static OverlayWindow Window(string id) => windows.TryGetValue(id, out var w) ? w : null;
+
+        public static void RegisterAll()
+        {
+            _ = OverlayStyle.Theme; // load the saved colours before the first overlay opens
+            // overlays saved on top of each other (2.2.35 put every off-screen overlay in the same spot): give each its own place
+            var ids = new[] { OverlayContent.TargetId, OverlayContent.ExploreId, OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ContactsId };
+            for (var a = 0; a < ids.Length; a++)
+            for (var b = 0; b < a; b++)
+            {
+                var ca = Config(ids[a]);
+                var cb = Config(ids[b]);
+                if (ca.X.HasValue && cb.X.HasValue && Math.Abs(ca.X.Value - cb.X.Value) < 40 && Math.Abs(ca.Y.Value - cb.Y.Value) < 40)
+                {
+                    ca.X = ca.Y = null;
+                    ca.RelX = ca.RelY = null;
+                }
+            }
+
+            Save();
+            foreach (var id in new[] { OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ExploreId, OverlayContent.TargetId, OverlayContent.ContactsId })
+            {
+                var oid = id;
+                Register(oid, p => OverlayContent.Compose(oid, Config(oid), p));
+            }
+        }
+
+        public static void Register(string id, Action<StackPanel> fill)
+        {
+            fills[id] = fill;
+            if (Config(id).Enabled) Show(id, true);
+        }
+
+        public static void Show(string id, bool show)
+        {
+            var config = Config(id);
+            config.Enabled = show;
+            Save();
+            if (show)
+            {
+                if (windows.ContainsKey(id) || !fills.TryGetValue(id, out var fill)) return;
+                var w = new OverlayWindow(id, config, fill);
+                windows[id] = w;
+                w.Closed += (s, e) => windows.Remove(id);
+                w.Show();
+            }
+            else if (windows.TryGetValue(id, out var w))
+            {
+                w.Close();
+            }
+        }
+
+        /// <summary>Overlay settings card used on the Mining, Surface and Exploration pages.</summary>
+        public static Control Controls(string id, string what, string name = "In-game overlay")
+        {
+            var config = Config(id);
+            var show = new ToggleSwitch { IsChecked = config.Enabled, OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
+            Tap move = null;
+            move = Btn("Move", () =>
+            {
+                var w = Window(id);
+                if (w == null)
+                {
+                    show.IsChecked = true;
+                    w = Window(id);
+                }
+
+                if (w == null) return;
+                w.Moving = !w.Moving;
+                ((TextBlock)move.Child).Text = w.Moving ? "Lock" : "Move";
+            }, BtnKind.Soft, "Unlock to drag the overlay into place; press Lock when done (it becomes click-through)");
+            var size = new Slider { Minimum = 0.6, Maximum = 2.0, Value = config.Scale, Width = 110, VerticalAlignment = VerticalAlignment.Center };
+            var opacity = new Slider { Minimum = 0.3, Maximum = 1.0, Value = config.Opacity, Width = 100, VerticalAlignment = VerticalAlignment.Center };
+            var onlyElite = new CheckBox { Content = "Only when Elite is in front", IsChecked = config.OnlyWhenElite, VerticalAlignment = VerticalAlignment.Center };
+            var panels = new CheckBox { Content = "Fade when looking at a cockpit panel", IsChecked = config.HideOnPanels, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(panels, "The game tells us when you turn to the left / right / comms / role panel: the HUD swings away, so the overlay fades out until you look back");
+            var maps = new CheckBox { Content = "Fade on maps & menus", IsChecked = config.HideOnMaps ?? id != OverlayContent.ExploreId, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(maps, "Galaxy / system map, station services, FSS, surface scanner, Codex");
+            var follow = new CheckBox { Content = "Stick to the game window", IsChecked = config.FollowWindow, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(follow, "Keeps its place inside the game window when you move or resize it (windowed mode) or change resolution");
+            panels.IsCheckedChanged += (s, e) =>
+            {
+                config.HideOnPanels = panels.IsChecked == true;
+                Save();
+            };
+            maps.IsCheckedChanged += (s, e) =>
+            {
+                config.HideOnMaps = maps.IsChecked == true;
+                Save();
+            };
+            follow.IsCheckedChanged += (s, e) =>
+            {
+                config.FollowWindow = follow.IsChecked == true;
+                if (config.FollowWindow) Window(id)?.RememberRelative();
+                Save();
+            };
+
+            show.IsCheckedChanged += (s, e) => Show(id, show.IsChecked == true);
+            size.ValueChanged += (s, e) =>
+            {
+                config.Scale = size.Value;
+                Window(id)?.SetScale(size.Value);
+                Save();
+            };
+            opacity.ValueChanged += (s, e) =>
+            {
+                config.Opacity = opacity.Value;
+                Window(id)?.SetOpacity(opacity.Value);
+                Save();
+            };
+            onlyElite.IsCheckedChanged += (s, e) =>
+            {
+                config.OnlyWhenElite = onlyElite.IsChecked == true;
+                Save();
+            };
+
+            Control Label(string t)
+            {
+                var l = T(t, 12, Look.Dim, FontWeight.Normal, false);
+                l.VerticalAlignment = VerticalAlignment.Center;
+                return l;
+            }
+
+            var desc = Kit.Dim("Shows " + what + " over Elite (Borderless / Windowed)", 11.5);
+            desc.TextWrapping = TextWrapping.Wrap;
+            desc.MaxWidth = 520;
+            var title = V(0, T(name, 14, Look.Text, FontWeight.SemiBold, false), desc);
+            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            foreach (var c in new Control[] { show, move, Label("Size"), size, Label("Opacity"), opacity, onlyElite, panels, maps, follow })
+            {
+                c.Margin = new Thickness(0, 2, 12, 2);
+                row.Children.Add(c);
+            }
+
+            return Card(Cols("Auto,*", 24, title, row), 16);
+        }
+    }
+
+    /// <summary>What the overlays show. An empty panel hides the overlay.</summary>
+    public static class OverlayContent
+    {
+        public const string SrvId = "srv", MiningId = "mining", ExploreId = "explore", TargetId = "target", ContactsId = "contacts";
+
+        // ------------------------------------------------------------------ composition: blocks you can add, remove and reorder
+
+        [ThreadStatic] private static string only;
+        [ThreadStatic] private static HashSet<string> hidden;
+
+        /// <summary>Inside a block's function: is this block the one being drawn?</summary>
+        private static bool On(string block) => only == null || only == block;
+
+        /// <summary>Is this detail (a label like "Faction" or "Shipyard") switched on?</summary>
+        public static bool Field(string name) => hidden == null || !hidden.Contains(name);
+
+        public class Block
+        {
+            public string Key, Name, Description;
+            public Action<StackPanel> Draw;
+            public string Owner; // overlay it belongs to; null = can go on any overlay
+        }
+
+        public static readonly List<Block> Blocks = new List<Block>
+        {
+            new Block { Key = "contacts.ships", Name = "Ships nearby", Description = "ships you targeted, that scanned / interdicted / attacked you, local chat", Draw = ContactShips },
+            new Block { Key = "contacts.signals", Name = "Signals in this system", Description = "stations, carriers, conflict zones, resource sites, signal sources (time left), installations", Draw = ContactSignals },
+            new Block { Key = "target.info", Owner = TargetId, Name = "Target", Description = "the locked ship, station, body or next system", Draw = p => Target(p) },
+            new Block { Key = "explore.next", Owner = ExploreId, Name = "Next jump", Description = "the system you'll jump to: new or visited, star", Draw = p => Explore(p) },
+            new Block { Key = "explore.summary", Owner = ExploreId, Name = "This system", Description = "FSS %, first discoveries, bio, value now → up to", Draw = p => Explore(p) },
+            new Block { Key = "explore.bodies", Owner = ExploreId, Name = "Bodies to scan", Description = "bodies worth mapping or sampling, green to do / red done", Draw = p => Explore(p) },
+            new Block { Key = "srv.scan", Owner = SrvId, Name = "Active sample", Description = "species, samples, distance to the last samples", Draw = p => Srv(p) },
+            new Block { Key = "srv.bio", Owner = SrvId, Name = "Exobiology here", Description = "species on this body and progress", Draw = p => Srv(p) },
+            new Block { Key = "srv.poi", Owner = SrvId, Name = "Points of interest", Description = "nearest sites, Guardian ruins, your bookmarks", Draw = p => Srv(p) },
+            new Block { Key = "mining.last", Owner = MiningId, Name = "Last asteroid", Description = "verdict, content, motherlode, % left", Draw = p => Mining(p) },
+            new Block { Key = "mining.session", Owner = MiningId, Name = "Session", Description = "prospected, refined t, t/h, limpets", Draw = p => Mining(p) },
+            new Block { Key = "mining.refined", Owner = MiningId, Name = "Refined", Description = "top refined commodities", Draw = p => Mining(p) },
+            // extras: can go on any overlay
+            new Block { Key = "x.location", Name = "Location", Description = "system, body or station you're at", Draw = XLocation },
+            new Block { Key = "x.fuel", Name = "Fuel & jump", Description = "fuel left, reservoir, jump range", Draw = XFuel },
+            new Block { Key = "x.cargo", Name = "Cargo", Description = "tons carried of your capacity", Draw = XCargo },
+            new Block { Key = "x.route", Name = "Route", Description = "jumps left, next star, scoopable", Draw = XRoute },
+            new Block { Key = "x.legal", Name = "Legal & bounties", Description = "legal state, bounties and fines here", Draw = XLegal },
+            new Block { Key = "x.credits", Name = "Credits", Description = "balance and unsold data", Draw = XCredits },
+            new Block { Key = "x.missions", Name = "Missions", Description = "active missions, next to expire, massacre kills", Draw = XMissions },
+            new Block { Key = "x.powerplay", Name = "Powerplay", Description = "your power, rank and merits", Draw = XPowerplay },
+            new Block { Key = "x.faction", Name = "System faction", Description = "controlling faction, state, your reputation", Draw = XFaction },
+            new Block { Key = "x.clock", Name = "Clock", Description = "local time and game time (UTC)", Draw = XClock }
+        };
+
+        public static readonly Dictionary<string, string[]> Defaults = new Dictionary<string, string[]>
+        {
+            [TargetId] = new[] { "target.info" },
+            [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
+            [ExploreId] = new[] { "explore.next", "explore.summary", "explore.bodies" },
+            [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
+            [MiningId] = new[] { "mining.last", "mining.session", "mining.refined" }
+        };
+
+        /// <summary>Details of the Target block you can switch off one by one.</summary>
+        public static readonly (string Group, string[] Fields)[] TargetFields =
+        {
+            ("Ship", new[] { "Pilot", "Legal", "Faction", "Power", "Shield", "Hull", "Subsystem", "Squadron", "Ship stats", "Scan hint" }),
+            ("Station", new[] { "Pads", "Economy", "Body", "Special services", "Services", "Shipyard", "Outfitting", "Market" }),
+            ("Body", new[] { "Distance", "Gravity", "Temp", "Atmosphere", "Landable", "Terraform", "Mapped", "Bio", "Geo", "Rings", "Genera", "Materials" }),
+            ("System", new[] { "Your visits", "Star", "Bodies", "Value", "Stations", "Powerplay", "Security" })
+        };
+
+        /// <summary>Groups of the contacts blocks you can switch off one by one.</summary>
+        public static readonly string[] ContactFields = { "Ships", "Stations", "Carriers", "Combat zones", "Resource sites", "Signal sources", "Installations", "Other signals" };
+
+        private static void ContactShips(StackPanel p)
+        {
+            if (!Field("Ships")) return;
+            var list = ContactsTracker.Instance.Ships();
+            if (list.Count == 0) return;
+            p.Children.Add(Header($"Ships: {list.Count}"));
+            foreach (var c in list.Take(8))
+            {
+                var wanted = string.Equals(c.Legal, "Wanted", StringComparison.OrdinalIgnoreCase);
+                var right = (c.Bounty > 0 ? ShortCr(c.Bounty) + " · " : "") + Ago(c.Seen);
+                var name = (c.Commander ? "CMDR " : "") + (c.Name ?? "?").Replace("CMDR ", "") + (c.Ship != null ? "  " + c.Ship : "");
+                p.Children.Add(Row(name, right, c.Hostile || wanted ? Bad : c.Commander ? OverlayWindow.InkPurple : Ink, Dim, 15));
+                if (!string.IsNullOrEmpty(c.Note)) p.Children.Add(Line("   " + c.Note + (c.Legal != null && c.Legal != "Clean" ? " · " + c.Legal : ""), 11.5, wanted ? Bad : Dim));
+            }
+        }
+
+        private static string Ago(DateTime t)
+        {
+            var m = (DateTime.UtcNow - t).TotalMinutes;
+            return m < 1 ? "now" : $"{m:0} min";
+        }
+
+        private static void ContactSignals(StackPanel p)
+        {
+            var list = ContactsTracker.Instance.Signals();
+            if (list.Count == 0) return;
+            var order = new[] { "Stations", "Carriers", "Combat zones", "Resource sites", "Signal sources", "Installations", "Other signals" };
+            var shown = list.Where(s => Field(s.Category)).ToList();
+            if (shown.Count == 0) return;
+            p.Children.Add(Header($"Signals: {shown.Count} · {ContactsTracker.Instance.System}"));
+            foreach (var g in shown.GroupBy(s => s.Category).OrderBy(g => Array.IndexOf(order, g.Key)))
+            {
+                var items = g.ToList();
+                IBrush brush = g.Key == "Combat zones" ? Bad : g.Key == "Signal sources" ? Gold : g.Key == "Resource sites" ? Good : g.Key == "Carriers" ? OverlayWindow.InkPurple : Ink;
+                if (g.Key == "Carriers" && items.Count > 3)
+                {
+                    p.Children.Add(Row($"{items.Count} fleet carriers", string.Join(", ", items.Take(3).Select(c => c.Name)) + " …", brush, Dim, 14));
+                    continue;
+                }
+
+                foreach (var s in items.OrderBy(x => x.Expires ?? DateTime.MaxValue).Take(g.Key == "Signal sources" ? 6 : 5))
+                {
+                    var right = s.Expires.HasValue ? Left(s.Expires.Value) : s.Threat > 0 ? "threat " + s.Threat : "";
+                    if (s.Threat > 0 && s.Expires.HasValue) right = $"threat {s.Threat} · " + right;
+                    var name = s.Category == "Signal sources" && !string.IsNullOrEmpty(s.UssType) && !s.Name.Contains(s.UssType) ? s.UssType : s.Name;
+                    p.Children.Add(Row(name, right, s.Threat >= 3 ? Bad : brush, s.Threat >= 3 ? Bad : Dim, 14));
+                }
+
+                if (items.Count > (g.Key == "Signal sources" ? 6 : 5)) p.Children.Add(Line($"   +{items.Count - (g.Key == "Signal sources" ? 6 : 5)} more {g.Key.ToLowerInvariant()}", 11, Dim));
+            }
+        }
+
+        private static string Left(DateTime t)
+        {
+            var span = t - DateTime.UtcNow;
+            return span.TotalSeconds <= 0 ? "gone" : span.TotalMinutes >= 60 ? $"{(int)span.TotalHours}h {span.Minutes}m" : $"{(int)span.TotalMinutes}:{span.Seconds:00}";
+        }
+
+        public static List<string> ItemsFor(string id, OverlayConfig c) => c.Items ?? (Defaults.TryGetValue(id, out var d) ? d.ToList() : new List<string>());
+
+        /// <summary>Draws an overlay from its chosen blocks, in order.</summary>
+        public static void Compose(string id, OverlayConfig c, StackPanel p)
+        {
+            var oldOnly = only;
+            var oldHidden = hidden;
+            hidden = c.HiddenFields != null && c.HiddenFields.Count > 0 ? new HashSet<string>(c.HiddenFields) : null;
+            try
+            {
+                foreach (var key in ItemsFor(id, c))
+                {
+                    var b = Blocks.FirstOrDefault(x => x.Key == key);
+                    if (b == null) continue;
+                    var before = p.Children.Count;
+                    only = key;
+                    try { b.Draw(p); }
+                    catch (Exception ex) { p.Children.Add(Line(b.Name + ": " + ex.Message, 11, Bad)); }
+                    // a thin gap between blocks
+                    if (p.Children.Count > before && before > 0 && p.Children[before] is Control first) first.Margin = new Thickness(first.Margin.Left, first.Margin.Top + 6, first.Margin.Right, first.Margin.Bottom);
+                }
+            }
+            finally
+            {
+                only = oldOnly;
+                hidden = oldHidden;
+            }
+        }
+
+        private static void XLocation(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            var st = lj.Status;
+            var ct = CommanderTracker.Instance;
+            p.Children.Add(Header("Location"));
+            p.Children.Add(Row(ct.System ?? "?", ct.Station ?? st?.BodyName ?? "", Ink, Dim, 15));
+        }
+
+        private static void XFuel(StackPanel p)
+        {
+            var st = LiveJournal.Instance.Status;
+            var ct = CommanderTracker.Instance;
+            if (st?.FuelMain == null) return;
+            var cap = ct.FuelCapacity;
+            var low = cap > 0 && st.FuelMain.Value / cap < 0.25;
+            p.Children.Add(Row("Fuel", $"{st.FuelMain:0.0}" + (cap > 0 ? $" / {cap:0} t" : " t") + (st.FuelReservoir.HasValue ? $" · res {st.FuelReservoir:0.00}" : ""), Dim, low ? Bad : Good, 14));
+            if (ct.JumpRange > 0) p.Children.Add(Row("Jump range", $"{ct.JumpRange:0.0} ly", Dim, Ink, 14));
+        }
+
+        private static void XCargo(StackPanel p)
+        {
+            var st = LiveJournal.Instance.Status;
+            if (st?.Cargo == null) return;
+            p.Children.Add(Row("Cargo", $"{st.Cargo:0} t", Dim, Ink, 14));
+        }
+
+        private static void XRoute(StackPanel p)
+        {
+            List<RouteHop> hops;
+            try { hops = NavRoute.Load(App.JournalFolder, out _); }
+            catch { return; }
+            var here = CommanderTracker.Instance.System;
+            var rest = hops.Skip(hops.FindIndex(h => h.Name == here) + 1).ToList();
+            if (rest.Count == 0) return;
+            var next = rest[0];
+            p.Children.Add(Row($"Route: {rest.Count} jumps", $"{rest.Sum(h => h.JumpLy):N0} ly", Dim, Ink, 14));
+            p.Children.Add(Row("▶ " + next.Name, (next.StarClass ?? "?") + (next.Scoopable ? " ⛽" : next.Neutron ? " neutron" : next.WhiteDwarf ? " white dwarf" : " no scoop"), Ink, next.Scoopable ? Good : Gold, 14));
+            var scoops = rest.Take(10).Count(h => h.Scoopable);
+            p.Children.Add(Line($"scoopable in the next {Math.Min(10, rest.Count)}: {scoops}", 12, Dim));
+        }
+
+        private static void XLegal(StackPanel p)
+        {
+            var legal = LiveJournal.Instance.Status?.LegalState;
+            LocalSystemInfo info;
+            lock (LocalSystem.Instance.Sync) info = LocalSystem.Instance.Current;
+            var (here, all, vHere, _) = LocalSystemWindow.LegalSummary(info);
+            p.Children.Add(Row("Legal", legal ?? "?", Dim, legal == null || legal == "Clean" ? Good : Bad, 14));
+            var b = here.Sum(l => l.Bounties);
+            var f = here.Sum(l => l.Fines);
+            if (b > 0) p.Children.Add(Row("Bounty here", ShortCr(b), Dim, Bad, 14));
+            if (f > 0) p.Children.Add(Row("Fines here", ShortCr(f), Dim, Gold, 14));
+            if (b == 0 && f == 0 && all.Count > 0) p.Children.Add(Row("Owed elsewhere", ShortCr(all.Sum(l => l.Bounties + l.Fines)), Dim, Gold, 14));
+            if (vHere > 0) p.Children.Add(Row("Cash in here", ShortCr(vHere), Dim, Good, 14));
+        }
+
+        private static void XCredits(StackPanel p)
+        {
+            var c = CommanderTracker.Instance.Credits;
+            if (c.HasValue) p.Children.Add(Row("Credits", ShortCr(c.Value), Dim, Ink, 14));
+            var unsold = LiveJournal.Instance.UnsoldExplorationValue;
+            if (unsold > 0) p.Children.Add(Row("Unsold data", ShortCr(unsold), Dim, Gold, 14));
+        }
+
+        private static void XMissions(StackPanel p)
+        {
+            var a = MissionTracker.Instance.Active();
+            if (a.Count == 0) return;
+            p.Children.Add(Row($"Missions: {a.Count}", ShortCr(a.Sum(m => m.Reward)), Dim, Gold, 14));
+            var next = a.Where(m => m.State == "Active" && m.Expiry.HasValue).OrderBy(m => m.Expiry).FirstOrDefault();
+            if (next != null) p.Children.Add(Row(next.Title ?? next.Name, MissionsPage.Left(next.Expiry), Ink, (next.Expiry.Value - DateTime.UtcNow).TotalHours < 2 ? Bad : Dim, 13));
+            foreach (var s in a.Where(m => m.IsMassacre).GroupBy(m => m.TargetFaction))
+            {
+                var need = s.GroupBy(m => m.Faction).Max(g => g.Sum(m => m.KillCount));
+                var done = s.GroupBy(m => m.Faction).Max(g => g.Sum(m => Math.Min(m.Kills, m.KillCount)));
+                p.Children.Add(Row("⚔ " + s.Key, $"{done} / {need} kills", Ink, done >= need ? Good : Gold, 13));
+            }
+        }
+
+        private static void XPowerplay(StackPanel p)
+        {
+            var ls = LocalSystem.Instance;
+            if (ls.PledgedPower == null) return;
+            var power = PowerplayData.Find(ls.PledgedPower)?.Name ?? ls.PledgedPower;
+            p.Children.Add(Row(power, $"rank {ls.PowerRank ?? PowerplayData.RankFor(ls.Merits ?? 0)} · {ls.Merits ?? 0:N0} merits", OverlayWindow.InkPurple, Ink, 14));
+        }
+
+        private static void XFaction(StackPanel p)
+        {
+            LocalSystemInfo info;
+            lock (LocalSystem.Instance.Sync) info = LocalSystem.Instance.Current;
+            var f = info?.Controlling;
+            if (f == null) return;
+            p.Children.Add(Row(f.Name, LocalSystemWindow.Pretty(f.State) ?? "", Ink, Dim, 14));
+            p.Children.Add(Row(info.Government + " · " + info.Security, f.MyReputation.HasValue ? LocalFaction.RepLabel(f.MyReputation) : "", Dim, f.MyReputation >= 35 ? Good : f.MyReputation < -35 ? Bad : Ink, 12.5));
+        }
+
+        private static void XClock(StackPanel p)
+        {
+            p.Children.Add(Row(DateTime.Now.ToString("HH:mm"), "game " + DateTime.UtcNow.ToString("HH:mm") + " UTC", Ink, Dim, 15));
+        }
+
+        /// <summary>Raised when data an overlay waits for arrives (e.g. station info from Spansh).</summary>
+        public static event Action Updated;
+
+        public static void RaiseUpdated() => Updated?.Invoke();
+
+        /// <summary>A small monospace header line, like "Bio signals: 8".</summary>
+        public static TextBlock Header(string text) => new TextBlock { Text = text, FontSize = 13, Foreground = Dim, FontFamily = OverlayStyle.HeaderFont, Margin = new Thickness(0, 0, 0, 2) };
+
+        /// <summary>Name on the left (big), value on the right.</summary>
+        public static Control Row(string left, string right, IBrush leftBrush = null, IBrush rightBrush = null, double size = 17)
+        {
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinWidth = 320 };
+            var l = new TextBlock { Text = left, FontSize = size, Foreground = leftBrush ?? Ink, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            var r = new TextBlock { Text = right ?? "", FontSize = size * 0.92, Foreground = rightBrush ?? Ink, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(r, 1);
+            g.Children.Add(l);
+            g.Children.Add(r);
+            return g;
+        }
+
+        /// <summary>Label · value pairs in two columns.</summary>
+        public static Control Facts(params (string key, string value, IBrush brush)[] facts)
+        {
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            var row = 0;
+            foreach (var (k, v, b) in facts)
+            {
+                if (string.IsNullOrEmpty(v) || !Field(k)) continue;
+                g.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                var kt = new TextBlock { Text = k, FontSize = 12.5, Foreground = Dim, FontFamily = OverlayStyle.HeaderFont, Margin = new Thickness(0, 1, 12, 1) };
+                var vt = new TextBlock { Text = v, FontSize = 14, Foreground = b ?? Ink, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 };
+                Grid.SetRow(kt, row);
+                Grid.SetRow(vt, row);
+                Grid.SetColumn(vt, 1);
+                g.Children.Add(kt);
+                g.Children.Add(vt);
+                row++;
+            }
+
+            return g;
+        }
+
+        private static string Pct(double? v) => v.HasValue ? $"{(v.Value > 1.0001 ? v.Value : v.Value * 100):0}%" : null;
+
+        /// <summary>Whatever you have targeted: a ship, a station, a body, or the system you'll jump to.</summary>
+        public static void Target(StackPanel p)
+        {
+            var tt = TargetTracker.Instance;
+            var kind = tt.Latest;
+            if (kind == "ship")
+            {
+                ShipTarget t;
+                lock (tt.Sync) t = tt.Ship;
+                if (t != null) ShipTargetInfo(p, t);
+                return;
+            }
+
+            if (kind != "destination") return;
+            var lj = LiveJournal.Instance;
+            ExploredSystem sys;
+            lock (lj.Sync) sys = lj.System;
+            string name;
+            long? system;
+            int? bodyId;
+            lock (tt.Sync)
+            {
+                name = tt.Destination;
+                system = tt.DestinationSystem;
+                bodyId = tt.DestinationBody;
+            }
+
+            if (system.HasValue && sys != null && system.Value != sys.Address && system.Value != 0)
+            {
+                SystemTargetInfo(p, name, system.Value);
+                return;
+            }
+
+            var layout = sys?.Name != null ? SystemInfoCard.Cached(sys.Name) : null;
+            var station = layout?.AllStations.FirstOrDefault(st => string.Equals(st.Name, name, StringComparison.OrdinalIgnoreCase));
+            ExploredBody body = null;
+            if (station == null && bodyId.HasValue && sys != null)
+                lock (lj.Sync)
+                    sys.Bodies.TryGetValue(bodyId.Value, out body);
+            if (station == null && body == null && sys != null)
+                lock (lj.Sync)
+                    body = sys.Bodies.Values.FirstOrDefault(b => string.Equals(b.Name, name, StringComparison.OrdinalIgnoreCase));
+
+            if (station != null) StationInfo(p, station, layout);
+            else if (body != null) BodyInfo(p, body, sys);
+            else
+            {
+                var lb = layout?.Bodies.FirstOrDefault(b => string.Equals(b.Name, name, StringComparison.OrdinalIgnoreCase) || bodyId.HasValue && b.BodyId == bodyId);
+                if (lb != null) LayoutBodyInfo(p, lb, sys?.Name);
+                else
+                {
+                    p.Children.Add(Header("Target"));
+                    p.Children.Add(Row(name, "", Ink, null, 19));
+                    if (layout == null && sys?.Name != null)
+                    {
+                        p.Children.Add(Line("loading station data…", 12, Dim));
+                        LoadLayout(sys.Name, sys.Address);
+                    }
+                    else p.Children.Add(Line("signal source, carrier or something Spansh doesn't know", 12, Dim));
+                }
+            }
+        }
+
+        private static readonly HashSet<string> loading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private static void LoadLayout(string name, long address)
+        {
+            lock (loading)
+                if (!loading.Add(name)) return;
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    await SystemInfoCard.LoadAsync(name, address, System.Threading.CancellationToken.None);
+                }
+                catch
+                {
+                    // offline
+                }
+
+                Dispatcher.UIThread.Post(() => Updated?.Invoke());
+            });
+        }
+
+        private static void ShipTargetInfo(StackPanel p, ShipTarget t)
+        {
+            var wanted = string.Equals(t.LegalStatus, "Wanted", StringComparison.OrdinalIgnoreCase) || string.Equals(t.LegalStatus, "WantedEnemy", StringComparison.OrdinalIgnoreCase);
+            p.Children.Add(Header($"Target: ship · scan {Math.Min(3, t.ScanStage)}/3"));
+            p.Children.Add(Row(t.Ship ?? "Ship", t.Bounty > 0 ? ShortCr(t.Bounty) : "", Ink, Gold, 20));
+            if (t.Pilot != null && Field("Pilot")) p.Children.Add(Row(t.Pilot, t.PilotRank ?? "", Dim, Dim, 14));
+            p.Children.Add(Facts(
+                ("Legal", t.LegalStatus, wanted ? Bad : Good),
+                ("Faction", t.Faction, null),
+                ("Power", t.Power, OverlayWindow.InkPurple),
+                ("Shield", Pct(t.Shield), t.Shield < 0.0001 ? Bad : Good),
+                ("Hull", Pct(t.Hull), t.Hull < 50 && t.Hull > 1 || t.Hull < 0.5 ? Bad : null),
+                ("Subsystem", t.Subsystem != null ? t.Subsystem + (t.SubsystemHealth.HasValue ? " · " + Pct(t.SubsystemHealth) : "") : null, Gold),
+                ("Squadron", t.Squadron, null)));
+            var def = OutfittingData.Instance.Ships.FirstOrDefault(s => string.Equals(s.Key, t.ShipKey, StringComparison.OrdinalIgnoreCase) || string.Equals(s.Name, t.Ship, StringComparison.OrdinalIgnoreCase));
+            if (def != null && Field("Ship stats"))
+                p.Children.Add(Line($"{def.Manufacturer} · {(def.Size == 1 ? "small" : def.Size == 2 ? "medium" : "large")} · hull {def.HullMass:0} t · {def.Speed:0}/{def.Boost:0} m/s · shield {def.BaseShield:0} · armour {def.BaseArmour:0}", 12, Dim));
+            if (t.ScanStage < 3 && Field("Scan hint")) p.Children.Add(Line("keep it targeted for a full scan (pilot, bounty, legal status)", 11.5, Dim));
+        }
+
+        private static void StationInfo(StackPanel p, NearStation st, SystemLayout layout)
+        {
+            p.Children.Add(Header($"Target: {(st.IsSettlement ? "settlement" : st.IsCarrier ? "carrier" : "station")} · {st.Type}"));
+            p.Children.Add(Row(st.Name, st.DistanceLs.HasValue ? $"{st.DistanceLs:N0} ls" : "", Ink, Dim, 20));
+            var rep = LocalSystem.Instance.Reputation(st.Faction);
+            p.Children.Add(Facts(
+                ("Pads", (st.LargePads > 0 ? $"L {st.LargePads}  " : "") + (st.MediumPads > 0 ? $"M {st.MediumPads}  " : "") + (st.SmallPads > 0 ? $"S {st.SmallPads}" : ""), st.LargePads > 0 ? Good : Gold),
+                ("Economy", st.Economy, null),
+                ("Faction", st.Faction != null ? st.Faction + (rep.HasValue ? $" · {LocalFaction.RepLabel(rep)}" : "") : null, rep < -35 ? Bad : rep >= 35 ? Good : null),
+                ("Body", st.Body, null)));
+            var key = new[] { ("Material Trader", "Mat trader" + (st.MaterialTraderType != null ? " (" + st.MaterialTraderType + ")" : "")), ("Technology Broker", "Tech broker"), ("Interstellar Factors Contact", "Interstellar Factors"), ("Universal Cartographics", "Cartographics"), ("Vista Genomics", "Vista Genomics"), ("Black Market", "Black market") };
+            var special = key.Where(k => st.Has(k.Item1)).Select(k => k.Item2).ToList();
+            if (special.Count > 0 && Field("Special services")) p.Children.Add(Line("★ " + string.Join(" · ", special), 14, Gold, true));
+            var basic = new[] { "Market", "Outfitting", "Shipyard", "Refuel", "Repair", "Restock", "Crew Lounge", "Pioneer Supplies", "Frontline Solutions", "Apex Interstellar", "Bartender", "Search and Rescue" }.Where(st.Has).ToList();
+            if (basic.Count > 0 && Field("Services")) p.Children.Add(Line(string.Join(" · ", basic), 12.5, Ink));
+            if (st.Ships.Count > 0 && Field("Shipyard")) p.Children.Add(Line($"Shipyard ({st.Ships.Count}): " + string.Join(", ", st.Ships.Take(14)) + (st.Ships.Count > 14 ? " …" : ""), 12, Dim));
+            if (st.OutfittingModules > 0 && Field("Outfitting")) p.Children.Add(Line($"Outfitting: {st.OutfittingModules} modules", 12, Dim));
+            if (st.Market.Count > 0 && Field("Market")) p.Children.Add(Line($"Market: {st.Market.Count} commodities" + (st.MarketUpdated.HasValue ? $" · updated {st.MarketUpdated.Value.ToLocalTime():d MMM}" : ""), 12, Dim));
+        }
+
+        private static void BodyInfo(StackPanel p, ExploredBody b, ExploredSystem sys)
+        {
+            var name = SystemLayoutParser.ShortName(b.Name, sys.Name);
+            var lay = sys.ToLayout();
+            p.Children.Add(Header($"Target: {(b.IsStar ? "star" : "body")} · {b.SubType ?? "not scanned yet"}"));
+            var value = b.MappedByMe || b.IsStar ? b.EstimatedPayout : b.PotentialPayout;
+            p.Children.Add(Row(name, ShortCr(value) + (b.FirstDiscovery ? " ★FD" : ""), Ink, b.Valuable ? Gold : Ink, 20));
+            var bio = Math.Max(b.Count("Biological"), b.Organics.Count);
+            var (got, max) = b.BioPayout(lay);
+            p.Children.Add(Facts(
+                ("Distance", b.DistanceLs.HasValue ? $"{b.DistanceLs:N0} ls" : null, null),
+                ("Gravity", b.Gravity.HasValue ? $"{b.Gravity:0.00} g" : null, b.Gravity > 2 ? Bad : null),
+                ("Temp", b.Temperature.HasValue ? $"{b.Temperature:N0} K" : null, null),
+                ("Atmosphere", string.IsNullOrEmpty(b.Atmosphere) ? null : b.Atmosphere, null),
+                ("Landable", b.IsStar ? null : b.Landable ? "yes" : "no", b.Landable ? Good : Dim),
+                ("Terraform", b.ToLayout().Terraformable ? "terraformable" : null, Gold),
+                ("Mapped", b.IsStar ? null : b.MappedByMe ? "✓ by you" : b.WasMapped == true ? "by someone (no first-mapped bonus)" : b.WasMapped == false ? "not yet: first mapping bonus" : null, b.MappedByMe ? Dim : Good),
+                ("Bio", bio > 0 ? $"{b.BioDone}/{bio} · " + (max > 0 ? ShortCr(max) : "?") + (b.WasFootfalled == false ? " ×5 first footfall" : "") : null, Good),
+                ("Geo", b.Count("Geological") > 0 ? b.Count("Geological").ToString() : null, Gold),
+                ("Rings", b.Rings.Count > 0 ? string.Join(", ", b.Rings.Select(r => r.Type?.Replace("eRingClass_", "") ?? "ring")) : null, null)));
+            if (b.Genuses.Count > 0 && Field("Genera")) p.Children.Add(Line("🌿 " + string.Join(", ", b.Genuses), 12.5, Good));
+            if (b.Materials.Count > 0 && Field("Materials")) p.Children.Add(Line(string.Join("  ", b.Materials.OrderByDescending(m => m.Value).Take(6).Select(m => $"{m.Key} {m.Value:0.#}%")), 12, Dim));
+        }
+
+        private static void LayoutBodyInfo(StackPanel p, LayoutBody b, string system)
+        {
+            p.Children.Add(Header($"Target: {(b.IsStar ? "star" : "body")} · {b.SubType} (Spansh)"));
+            p.Children.Add(Row(SystemLayoutParser.ShortName(b.Name, system), ShortCr(b.Payout(!b.IsStar && b.Valuable, false, false)), Ink, b.Valuable ? Gold : Ink, 20));
+            p.Children.Add(Facts(
+                ("Distance", b.DistanceLs.HasValue ? $"{b.DistanceLs:N0} ls" : null, null),
+                ("Gravity", b.Gravity.HasValue ? $"{b.Gravity:0.00} g" : null, null),
+                ("Landable", b.IsStar ? null : b.Landable ? "yes" : "no", b.Landable ? Good : Dim),
+                ("Bio", b.Count("Biological") > 0 ? b.Count("Biological").ToString() : null, Good),
+                ("Geo", b.Count("Geological") > 0 ? b.Count("Geological").ToString() : null, Gold),
+                ("Stations", b.Stations.Count > 0 ? string.Join(", ", b.Stations.Select(s => s.Name).Take(4)) : null, null)));
+        }
+
+        private static void SystemTargetInfo(StackPanel p, string name, long address)
+        {
+            p.Children.Add(Header("Target: system (next jump)"));
+            var visited = VisitedDb.Instance.Get(address, name);
+            var layout = SystemInfoCard.Cached(name);
+            p.Children.Add(Row(name, visited == null ? "new" : visited.FullyScanned ? "✓ scanned" : "visited", Ink, visited == null ? Good : OverlayWindow.InkPurple, 20));
+            if (visited != null && Field("Your visits")) p.Children.Add(Line(visited.Summary + $" · last {visited.LastVisit.ToLocalTime():d}", 12, OverlayWindow.InkPurple));
+            if (layout == null)
+            {
+                LoadLayout(name, address);
+                p.Children.Add(Line("loading from Spansh…", 12, Dim));
+                return;
+            }
+
+            var star = layout.MainStar;
+            p.Children.Add(Facts(
+                ("Star", star?.SubType + (star?.Scoopable == true ? " · scoopable ⛽" : ""), star?.Scoopable == true ? Good : Gold),
+                ("Bodies", layout.BodyCount > 0 ? $"{layout.Bodies.Count} known of {layout.BodyCount}" : layout.Bodies.Count > 0 ? $"{layout.Bodies.Count} known" : "none known: maybe undiscovered", layout.Bodies.Count == 0 ? Good : null),
+                ("Value", layout.ValuableBodies > 0 ? $"{layout.ValuableBodies} worth mapping · ≈{ShortCr(layout.EstimatedValue)}" : null, Gold),
+                ("Bio", layout.BioSignals > 0 ? $"{layout.BioSignals} signals on {layout.BioBodies} bodies" : null, Good),
+                ("Stations", layout.Ports + layout.Settlements > 0 ? $"{layout.Ports} stations · {layout.Settlements} settlements" : null, null),
+                ("Powerplay", layout.ControllingPower, OverlayWindow.InkPurple),
+                ("Security", layout.Security, null)));
+        }
+        private static IBrush Good => OverlayWindow.InkGood;
+        private static IBrush Bad => OverlayWindow.InkBad;
+        private static IBrush Gold => OverlayWindow.InkGold;
+        private static IBrush Dim => OverlayWindow.InkDim;
+        private static IBrush Ink => OverlayWindow.Ink;
+
+        public static TextBlock Line(string text, double size, IBrush brush, bool bold = false) =>
+            new TextBlock { Text = text, FontSize = size, Foreground = brush, FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal, TextWrapping = TextWrapping.Wrap };
+
+        public static void Srv(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            StatusInfo st;
+            ExoSpecies active;
+            ExploredBody activeBody;
+            ExploredSystem sys;
+            lock (lj.Sync)
+            {
+                st = lj.Status;
+                active = lj.ActiveScan;
+                activeBody = lj.ActiveScanBody;
+                sys = lj.System;
+            }
+
+            var body = lj.CurrentExploredBody;
+            var radius = st.PlanetRadius ?? (body?.RadiusKm * 1000) ?? 0;
+
+            if (On("srv.scan") && active != null && (body == null || activeBody == null || body.BodyId == activeBody.BodyId))
+            {
+                var dots = string.Concat(Enumerable.Range(1, 3).Select(i => i <= active.Stage ? "●" : "○"));
+                var value = active.Reward * (activeBody?.WasFootfalled == false ? 5 : 1);
+                p.Children.Add(Line($"{active.Species}   {dots}", 16, Good, true));
+                p.Children.Add(Line($"{ShortCr(value)}   ·   colony range {active.Range} m", 12, Dim));
+                if (st.HasPosition && radius > 0 && active.Samples.Count > 0)
+                {
+                    var distances = active.Samples.Select(s => LiveJournal.Distance(st.Latitude.Value, st.Longitude.Value, s[0], s[1], radius)).ToList();
+                    var nearest = distances.Min();
+                    var ok = nearest >= active.Range;
+                    p.Children.Add(Line(ok ? "✓ OK TO SAMPLE" : $"✗ TOO CLOSE: {LiveJournal.FormatDistance(active.Range - nearest)} more", 20, ok ? Good : Bad, true));
+                    for (var i = 0; i < active.Samples.Count; i++)
+                    {
+                        var s = active.Samples[i];
+                        var bearing = LiveJournal.Bearing(st.Latitude.Value, st.Longitude.Value, s[0], s[1]);
+                        p.Children.Add(Line($"sample {i + 1}: {LiveJournal.FormatDistance(distances[i])}  {Arrow(bearing - (st.Heading ?? 0))}", 13, distances[i] >= active.Range ? Dim : Bad));
+                    }
+                }
+
+                return;
+            }
+
+            if (On("srv.bio") && body != null && st.HasPosition && (body.Count("Biological") > 0 || body.Organics.Count > 0))
+            {
+                var total = Math.Max(body.Count("Biological"), body.Organics.Count);
+                p.Children.Add(Line($"Exobiology {body.BioDone}/{total}" + (body.WasFootfalled == false ? "   ·   ×5 first footfall" : ""), 15, body.BioDone >= total ? Dim : Good, true));
+                foreach (var o in body.Organics.Values) p.Children.Add(Line($"{(o.Complete ? "✓" : "…")} {o.Species}  {o.Stage}/3", 13, o.Complete ? Dim : Good));
+                foreach (var g in body.Genuses.Where(g => !body.Organics.Values.Any(o => o.Genus != null && g.StartsWith(o.Genus.Substring(0, Math.Min(5, o.Genus.Length)), StringComparison.OrdinalIgnoreCase))))
+                    p.Children.Add(Line($"○ {g}  ·  range {BioData.ColonyRange(g)} m", 13, Ink));
+            }
+
+            if (On("srv.poi") && body != null && st.HasPosition && radius > 0)
+            {
+                var shortBody = SystemLayoutParser.ShortName(body.Name, sys.Name);
+                var targets = body.Pois.Select(x => (x.Name, x.Lat, x.Lon))
+                                  .Concat(GuardianData.InSystem(sys.Address, sys.Name).Where(g => g.Lat.HasValue && string.Equals(g.Body, shortBody, StringComparison.OrdinalIgnoreCase)).Select(g => (g.Title, g.Lat.Value, g.Lon.Value)))
+                                  .Concat(lj.Bookmarks.Where(b => string.Equals(b.Body, body.Name, StringComparison.OrdinalIgnoreCase)).Select(b => ("📍 " + (b.Note ?? "bookmark"), b.Lat, b.Lon)))
+                                  .Select(t => (t.Item1, d: LiveJournal.Distance(st.Latitude.Value, st.Longitude.Value, t.Item2, t.Item3, radius), b: LiveJournal.Bearing(st.Latitude.Value, st.Longitude.Value, t.Item2, t.Item3)))
+                                  .OrderBy(t => t.d).Take(2).ToList();
+                foreach (var t in targets) p.Children.Add(Line($"{t.Item1}: {LiveJournal.FormatDistance(t.d)}  {Arrow(t.b - (st.Heading ?? 0))} {t.b:0}°", 13, Gold));
+            }
+        }
+
+        public static void Explore(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            var db = VisitedDb.Instance;
+            ExploredSystem sys;
+            string targetName, targetClass;
+            long targetAddress;
+            int? jumpsLeft;
+            lock (lj.Sync)
+            {
+                sys = lj.System;
+                targetName = lj.TargetName;
+                targetAddress = lj.TargetAddress;
+                targetClass = lj.TargetStarClass;
+                jumpsLeft = lj.TargetJumpsLeft;
+            }
+
+            if (On("explore.next") && targetName != null && targetAddress != sys.Address)
+            {
+                var t = db.Get(targetAddress, targetName);
+                var scoop = !string.IsNullOrEmpty(targetClass) && "KGBFOAM".IndexOf(targetClass[0]) >= 0 && targetClass.Length == 1;
+                p.Children.Add(Line($"▶ {targetName}  ({targetClass}{(scoop ? " ⛽" : "")})" + (jumpsLeft > 0 ? $"   {jumpsLeft} jumps left" : ""), 14, Ink, true));
+                if (t == null) p.Children.Add(Line(db.Ready ? "NEW: never visited" : "checking history…", 17, Good, true));
+                else
+                {
+                    p.Children.Add(Line(t.FullyScanned ? "✓ ALREADY SCANNED" : "VISITED BEFORE", 17, OverlayWindow.InkPurple, true));
+                    p.Children.Add(Line(t.Summary + $"  ·  last {t.LastVisit.ToLocalTime():d}", 12, OverlayWindow.InkPurple));
+                }
+            }
+
+            if (string.IsNullOrEmpty(sys.Name)) return;
+            var rec = db.Get(sys.Address, sys.Name);
+            var scanned = sys.Bodies.Values.Count(b => b.SubType != null);
+            var parts = new List<string>();
+            if (sys.BodyCount.HasValue && sys.BodyCount > 0)
+            {
+                var found = sys.DiscoveredCount;
+                parts.Add($"FSS {found * 100 / sys.BodyCount.Value}%" + (found >= sys.BodyCount ? " ✓" : "") + (scanned < found ? $" ({scanned} scanned)" : ""));
+            }
+            var first = sys.Bodies.Values.Count(b => b.FirstDiscovery);
+            if (first > 0) parts.Add($"★ {first} first");
+            var bio = sys.Bodies.Values.Sum(b => b.Count("Biological"));
+            if (bio > 0) parts.Add($"bio {sys.Bodies.Values.Sum(b => b.BioDone)}/{bio}");
+            var worth = sys.Bodies.Values.Count(b => b.Valuable && !b.MappedByMe);
+            if (worth > 0) parts.Add($"{worth} to map");
+            List<ExploredBody> bodies;
+            SystemLayout lay;
+            lock (lj.Sync)
+            {
+                bodies = sys.Bodies.Values.ToList();
+                lay = sys.ToLayout();
+            }
+
+            var potential = bodies.Where(b => !b.IsStar && b.Valuable).Sum(b => b.PotentialPayout) + bodies.Where(b => b.IsStar || !b.Valuable).Sum(b => b.EstimatedPayout)
+                            + bodies.Sum(b => b.BioPayout(lay).max);
+            parts.Add("≈" + ShortCr(sys.TotalPayout) + (potential > sys.TotalPayout * 1.05 ? $" → up to {ShortCr(potential)}" : ""));
+            if (On("explore.summary"))
+            {
+                p.Children.Add(Line($"Here: {sys.Name}" + (rec != null && rec.Visits > 1 ? $"  (visit {rec.Visits})" : ""), 13, Dim, true));
+                p.Children.Add(Line(string.Join("  ·  ", parts), 13, first > 0 || bio > 0 ? Gold : Ink));
+            }
+
+            if (!On("explore.bodies")) return;
+
+            // bodies worth a detailed surface scan or with life: green = still to do, red = already done
+            var rows = new List<(double order, TextBlock line)>();
+            foreach (var b in bodies.Where(b => !b.IsStar && b.Valuable))
+            {
+                var name = SystemLayoutParser.ShortName(b.Name, sys.Name);
+                var bonus = (b.FirstDiscovery ? " ★FD" : "") + (b.WasMapped == false ? " ★FM" : "");
+                var kind = b.SubType == "Earth-like world" ? "ELW" : b.SubType == "Water world" ? "WW" : b.SubType == "Ammonia world" ? "AW" : b.ToLayout().Terraformable ? "TF" : "";
+                var done = b.MappedByMe;
+                var text = done ? $"✓ {name}  {kind}  mapped  {ShortCr(b.EstimatedPayout)}" : $"◎ {name}  {kind}  DSS  {ShortCr(b.PotentialPayout)}{bonus}";
+                rows.Add((done ? 1e12 + (b.DistanceLs ?? 0) : b.DistanceLs ?? 0, Line(text, 13, done ? Bad : Good, !done)));
+            }
+
+            foreach (var b in bodies.Where(b => b.Count("Biological") > 0 || b.Organics.Count > 0))
+            {
+                var name = SystemLayoutParser.ShortName(b.Name, sys.Name);
+                var total = Math.Max(b.Count("Biological"), b.Organics.Count);
+                var (got, max) = b.BioPayout(lay);
+                var done = b.BioDone >= total;
+                var ff = b.WasFootfalled == false || b.FootfallByMe && b.WasFootfalled != true ? " ×5 FF" : "";
+                var text = done ? $"✓ {name}  bio {b.BioDone}/{total}  {ShortCr(got)}" : $"🌿 {name}  bio {b.BioDone}/{total}  {(max > 0 ? "up to " + ShortCr(max) : "")}{ff}";
+                rows.Add((done ? 1e12 + (b.DistanceLs ?? 0) : (b.DistanceLs ?? 0) + 0.1, Line(text, 13, done ? Bad : Good, !done)));
+            }
+
+            foreach (var r in rows.OrderBy(r => r.order).Take(8)) p.Children.Add(r.line);
+            if (rows.Count > 8) p.Children.Add(Line($"+{rows.Count - 8} more", 11, Dim));
+        }
+
+        public static void Mining(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            MiningSession m;
+            lock (lj.Sync) m = lj.Mining;
+            if (m == null) return;
+
+            var last = m.Last;
+            if (On("mining.last") && last != null && (DateTime.UtcNow - last.Last.ToUniversalTime()).TotalMinutes < 10)
+            {
+                var (verdict, good) = lj.Verdict(last);
+                if (m.LastWasRepeat)
+                {
+                    p.Children.Add(Line($"⚠ ALREADY PROSPECTED  #{last.Index}", 18, last.Depleted || last.RefinedTotal > 0 ? Bad : Gold, true));
+                    p.Children.Add(Line($"seen {last.Prospects}×   ·   mined {last.RefinedTotal} t   ·   {last.Remaining:0}% left", 14, Gold));
+                }
+
+                p.Children.Add(Line($"#{last.Index}  {verdict}", 18, last.Depleted ? Bad : good ? Good : Dim, true));
+                p.Children.Add(Line(last.Summary, 12, Ink));
+                p.Children.Add(Line($"{last.Content}{(string.IsNullOrEmpty(last.Motherlode) ? "" : "  ·  core: " + last.Motherlode)}   ·   {last.Remaining:0}% remaining", 12, Dim));
+            }
+
+            if (On("mining.session"))
+            {
+                p.Children.Add(Line($"{m.Asteroids.Count} prospected  ·  {m.Asteroids.Count(a => a.RefinedTotal > 0)} mined  ·  {m.Asteroids.Count(a => a.Depleted)} depleted", 12, Dim));
+                p.Children.Add(Line($"{m.RefinedTotal} t refined  ·  {m.TonsPerHour:0} t/h  ·  limpets P{m.Prospectors} C{m.Collectors}", 12, Dim));
+            }
+
+            if (On("mining.refined"))
+                foreach (var kv in m.Refined.OrderByDescending(k => k.Value).Take(3)) p.Children.Add(Line($"   {kv.Value} t {kv.Key}", 12, Ink));
+        }
+    }
+}
