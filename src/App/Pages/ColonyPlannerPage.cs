@@ -770,6 +770,8 @@ namespace EDToolbox
                 F("Needs first", t.Requires);
                 F("Layouts", string.Join(", ", t.Layouts));
                 F("Commodities", $"{t.Total:N0} t" + (LiveJournal.Instance.CargoCapacity > 0 ? $" · {Math.Ceiling(t.Total / (double)LiveJournal.Instance.CargoCapacity):N0} trips at {LiveJournal.Instance.CargoCapacity} t" : ""));
+                var (siteCost, guessed) = CommodityPrices.Cost(t.Cargo);
+                if (siteCost > 0) F("Cost to buy", $"≈ {ShortCr(siteCost)}" + (guessed > 0 ? " (some prices estimated)" : " (galactic average)"));
                 if (t.Effects != null)
                     F("Effects", $"pop {Signed(t.Effects.Pop)} · max pop {Signed(t.Effects.MaxPop)} · sec {Signed(t.Effects.Security)} · tech {Signed(t.Effects.Tech)} · wealth {Signed(t.Effects.Wealth)} · living {Signed(t.Effects.Living)} · dev {Signed(t.Effects.Development)}");
                 if (c?.ParentLink != null) F("Strong link to", c.ParentLink.Name);
@@ -827,6 +829,22 @@ namespace EDToolbox
             var total = need.Sum(x => x.n);
             var cap = LiveJournal.Instance.CargoCapacity;
             p.Children.Add(T($"{total:N0} t" + (cap > 0 ? $" · about {Math.Ceiling(total / (double)cap):N0} trips at {cap} t" : ""), 15, Look.AccentText, FontWeight.SemiBold, false));
+            long costAll = 0, costLeft = 0;
+            var guessedPrices = 0;
+            foreach (var (key, n) in need)
+            {
+                var (price, game) = CommodityPrices.Get(key);
+                var h = have.TryGetValue(Key(key), out var hv) ? hv : have.TryGetValue(Key(Colonisation.CommodityName(key)), out var hv2) ? hv2 : 0;
+                costAll += price * n;
+                costLeft += price * Math.Max(0, n - h);
+                if (!game) guessedPrices++;
+            }
+
+            var costLine = T($"≈ {ShortCr(costAll)} to buy" + (costLeft < costAll ? $" · ≈ {ShortCr(costLeft)} after what you already have" : ""), 13, Look.Text, FontWeight.SemiBold, false);
+            ToolTip.SetTip(costLine, guessedPrices == 0
+                ? "At galactic average prices, learnt from the markets you open in game."
+                : $"At galactic average prices. {guessedPrices} of {need.Count} commodities use a rough built-in price until you open a market that trades them in game.");
+            p.Children.Add(costLine);
 
             // target haul list
             var lists = SharedSync.Instance.Lists().Select(l => l.Name).ToList();
@@ -865,10 +883,20 @@ namespace EDToolbox
                     if (tick.IsChecked == true) picked.Add(k);
                     else picked.Remove(k);
                 };
-                p.Children.Add(Dock(T(h > 0 ? $"{n:N0} · have {h:N0}" : $"{n:N0}", 12, h >= n ? Look.Good : h > 0 ? Look.Warn : Look.Text, FontWeight.SemiBold, false), tick));
+                var (unit, fromGame) = CommodityPrices.Get(key);
+                var amount = T(h > 0 ? $"{n:N0} t · have {h:N0}" : $"{n:N0} t", 12, h >= n ? Look.Good : h > 0 ? Look.Warn : Look.Text, FontWeight.SemiBold, false);
+                var money = T(unit > 0 ? "≈ " + ShortCr(unit * Math.Max(0, n - h)) : "", 11.5, Look.Dim, FontWeight.Normal, false);
+                money.Width = 86;
+                money.TextAlignment = TextAlignment.Right;
+                var best = CommodityPrices.Best(key);
+                var right = Hz(10, amount, money);
+                right.VerticalAlignment = VerticalAlignment.Center;
+                ToolTip.SetTip(right, (unit > 0 ? $"{unit:N0} cr/t {(fromGame ? "galactic average" : "rough estimate (open a market that trades it to learn the real average)")}" : "No price known yet")
+                                      + (best != null ? $"\nCheapest you've seen: {best.BestBuy:N0} cr/t at {best.BestStation} ({best.BestSystem})" : ""));
+                p.Children.Add(Dock(right, tick));
             }
 
-            p.Children.Add(Kit.Dim("\"have\" counts your ship's hold and your carriers (journal and Frontier account). Live delivery progress is on the Construction tab.", 10.5));
+            p.Children.Add(Kit.Dim("\"have\" counts your ship's hold and your carriers (journal and Frontier account). Costs use galactic average prices from the markets you open in game (hover a row for the cheapest you've seen). Live delivery progress is on the Construction tab.", 10.5));
             return p;
         }
 

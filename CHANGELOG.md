@@ -11,6 +11,7 @@ All notable changes to ED Toolbox 2. Newest first.
   - The economy a colony port on each body starts with, and an estimated economy for every port and settlement (body, strong and weak links, reserves) with a "why" breakdown.
   - Build order: move sites up and down, the first port is the free primary, running T2 / T3 points after each step, warnings for steps without enough points or a missing prerequisite (e.g. tourist settlements need a satellite).
   - Unlocks list (hubs, tourist / military / research installations, shipyards, Vista Genomics…).
+  - **Cost to buy**: what the goods still to haul cost (total, after what you already carry, per commodity and per facility), at galactic average prices learnt from every market you open in game; hover a commodity for the cheapest price you have seen and where.
   - Raven Colonial import keeps the build order, primary port, slots and reserve level, and shows Raven Colonial's bodies when Spansh doesn't know the system.
 - 🐞 Planner numbers: tier points, effects and economies for every facility now come from Raven Colonial's table (several settlements and installations had wrong points, and most had no effects). Extra starports now share one cost counter for T2 and T3, like the game.
 - 🐞 README screenshot was missing.

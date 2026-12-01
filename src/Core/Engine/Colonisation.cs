@@ -312,7 +312,7 @@ namespace EDEngineer.Outfitting.Engine
                 ["pesticides"] = "Pesticides", ["semiconductors"] = "Semiconductors", ["superconductors"] = "Superconductors", ["titanium"] = "Titanium", ["aluminium"] = "Aluminium",
                 ["steel"] = "Steel", ["copper"] = "Copper", ["polymers"] = "Polymers", ["water"] = "Water", ["grain"] = "Grain", ["tea"] = "Tea", ["coffee"] = "Coffee", ["wine"] = "Wine", ["liquor"] = "Liquor", ["beer"] = "Beer",
                 ["advancedcatalysers"] = "Advanced Catalysers", ["reactivearmour"] = "Reactive Armour", ["battleweapons"] = "Battle Weapons", ["animalmeat"] = "Animal Meat", ["fish"] = "Fish",
-                ["landmines"] = "Landmines", ["mineralextractors"] = "Mineral Extractors", ["medicaldiagnostic"] = "Medical Diagnostic Equipment"
+                ["landmines"] = "Landmines", ["mutomimager"] = "Muon Imager", ["terrainenrichmentsystems"] = "Land Enrichment Systems", ["autofabricators"] = "Auto-Fabricators", ["biowaste"] = "Biowaste", ["mineralextractors"] = "Mineral Extractors", ["medicaldiagnostic"] = "Medical Diagnostic Equipment"
             };
             return map.TryGetValue(key ?? "", out var v) ? v : null;
         }
