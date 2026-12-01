@@ -397,7 +397,7 @@ namespace EDToolbox
         {
             details.Children.Clear();
             details.Children.Add(CardHeader("Explore the system", "Click a body or a station"));
-            details.Children.Add(Kit.Dim("Drag to turn the system, scroll to zoom, double click a body to fly to it and its moons. Every label shows the distance from the star you jump in at.", 12));
+            details.Children.Add(Kit.Dim("Left drag moves the map, right drag turns it, the wheel zooms where the pointer is (right down to a planet's surface), double click a body to fly to it and its moons. Every label shows the distance from the star you jump in at.", 12));
         }
 
         private void ShowDetails(OrreryItem it)

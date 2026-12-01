@@ -87,7 +87,10 @@ namespace EDToolbox
         public bool NearBody;
 
         public string Name => Body?.Name ?? Station?.Name ?? "";
-        public double? DistanceLs => Body?.DistanceLs ?? Station?.DistanceLs ?? Parent?.DistanceLs;
+        /// <summary>Distance from the arrival star; a station without its own uses its body's, a carrier never guesses.</summary>
+        public double? DistanceLs => Body?.DistanceLs ?? Station?.DistanceLs ?? (Kind == OrreryKind.Carrier || Parent?.Kind == OrreryKind.Star && !NearBody ? null : Parent?.DistanceLs);
+        /// <summary>The station was drawn as a 3D model this frame (no flat icon needed).</summary>
+        public bool MeshDrawn;
         public bool IsBody => Kind == OrreryKind.Star || Kind == OrreryKind.Planet || Kind == OrreryKind.Moon;
         public bool IsStation => Kind == OrreryKind.Station || Kind == OrreryKind.Settlement || Kind == OrreryKind.Carrier;
     }
@@ -207,7 +210,7 @@ namespace EDToolbox
                 var i = 0;
                 foreach (var st in b.Body.Stations)
                 {
-                    var s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = b, Index = i++, Radius = 0.6 };
+                    var s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = b, Index = i++, Radius = StationRadius(st) };
                     b.Children.Add(s);
                     Items.Add(s);
                 }
@@ -232,10 +235,10 @@ namespace EDToolbox
                 {
                     slots.TryGetValue(near, out var n);
                     slots[near] = n + 1;
-                    s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = near, Index = near.Body.Stations.Count + n, Radius = 0.6, NearBody = true };
+                    s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = near, Index = near.Body.Stations.Count + n, Radius = StationRadius(st), NearBody = true };
                     near.Children.Add(s);
                 }
-                else s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = main, Index = j++, Radius = 0.6 };
+                else s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = main, Index = j++, Radius = StationRadius(st) };
 
                 Items.Add(s);
             }
@@ -243,6 +246,8 @@ namespace EDToolbox
             Recompute();
             FitAll();
         }
+
+        private static double StationRadius(NearStation st) => st.IsCarrier ? 0.55 : st.IsSettlement ? 0.6 : 0.8;
 
         private static OrreryKind StationKind(NearStation st) => st.IsCarrier ? OrreryKind.Carrier : st.IsSettlement ? OrreryKind.Settlement : OrreryKind.Station;
 
@@ -354,7 +359,7 @@ namespace EDToolbox
                 // unassigned (carriers, megaships…): around the main star at their distance from arrival
                 var au = Math.Max(0.02, (s.Station.DistanceLs ?? 10) * AuPerLs);
                 var a = s.Index * golden;
-                return Compress(new Vec3(Math.Cos(a) * au, 0.02 * Math.Sin(a * 3), Math.Sin(a) * au), p.Radius);
+                return Compress(new Vec3(Math.Cos(a) * au, 0.03 * au * Math.Sin(a * 3), Math.Sin(a) * au), p.Radius);
             }
 
             if (s.Kind == OrreryKind.Settlement)
@@ -406,13 +411,20 @@ namespace EDToolbox
         public void FocusOn(OrreryItem it)
         {
             if (it == null) return;
-            var body = it.IsStation && it.Kind != OrreryKind.Carrier ? it.Parent : it;
+            // a settlement flies to its body; stations and carriers to themselves, close enough to see the model
+            var body = it.Kind == OrreryKind.Settlement ? it.Parent : it;
             Focused = body;
             var kids = Items.Where(i => i != body && IsDescendant(i, body) && i.IsBody).ToList();
-            var ext = Math.Max(body.Radius * 3.2, kids.Count > 0 ? Extent(kids, body.Pos) * 1.05 : 0);
-            ext = Math.Max(ext, 8);
+            var ext = body.IsStation ? body.Radius * 2.6
+                : Math.Max(Math.Max(body.Radius * 3.2, kids.Count > 0 ? Extent(kids, body.Pos) * 1.05 : 0), 8);
             // look at it from the lit side
-            if (body.Kind != OrreryKind.Star)
+            if (body.IsStation && body.Parent != null && body.Parent.IsBody && body.Parent.Kind != OrreryKind.Star)
+            {
+                // a station: from its outer side, with its planet as the backdrop
+                var l = body.Pos - body.Parent.Pos;
+                if (Math.Abs(l.X) + Math.Abs(l.Z) > 1e-6) yawGoal = Math.Atan2(l.X, -l.Z) + 0.45;
+            }
+            else if (body.Kind != OrreryKind.Star)
             {
                 var light = LightFor(body);
                 if (light != null)
@@ -450,7 +462,7 @@ namespace EDToolbox
 
             tweenTargetFrom = target;
             tweenFrom = dist;
-            tweenTo = Math.Max(5, d);
+            tweenTo = Math.Max(0.5, d);
             tweenT = 0;
             pendingTarget = t;
             EnsureTimer();
@@ -536,7 +548,9 @@ namespace EDToolbox
             var pt = e.GetCurrentPoint(this);
             dragFrom = last = pt.Position;
             dragged = false;
-            panning = pt.Properties.IsRightButtonPressed || pt.Properties.IsMiddleButtonPressed || (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            // left drag = move the map, right (or middle, or Shift + left) drag = rotate
+            leftClick = pt.Properties.IsLeftButtonPressed;
+            panning = leftClick && (e.KeyModifiers & KeyModifiers.Shift) == 0;
             e.Pointer.Capture(this);
             Focus();
             if (e.ClickCount == 2 && pt.Properties.IsLeftButtonPressed)
@@ -562,7 +576,7 @@ namespace EDToolbox
                     if (panning)
                     {
                         // move the target in the camera plane
-                        var k = dist / focal;
+                        var k = dist / focal * renderScale;
                         var inv = camRot.T;
                         var right = inv.Apply(new Vec3(1, 0, 0));
                         var up = inv.Apply(new Vec3(0, 1, 0));
@@ -595,7 +609,7 @@ namespace EDToolbox
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
-            if (dragFrom.HasValue && !dragged && !panning)
+            if (dragFrom.HasValue && !dragged && leftClick)
             {
                 var hit = HitTest(e.GetPosition(this));
                 if (hit != null) Select(hit);
@@ -606,12 +620,54 @@ namespace EDToolbox
             InvalidateVisual();
         }
 
+        private bool leftClick;
+
+        /// <summary>Zooms towards what is under the pointer (a body there, else the point at the target's depth).</summary>
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
             tweenTo = -1;
-            dist = Math.Max(4, Math.Min(2e6, dist * Math.Pow(1.18, -e.Delta.Y)));
+            yawGoal = null;
+            var p = e.GetPosition(this);
+            var f = Math.Pow(1.2, -e.Delta.Y);
+            var minDist = MinDistance();
+            var newDist = Math.Max(minDist, Math.Min(2e6, dist * f));
+            f = newDist / dist;
+            if (focal > 0 && Math.Abs(f - 1) > 1e-9)
+            {
+                var hit = HitTest(p);
+                Vec3 under;
+                if (hit != null && hit.IsBody) under = hit.Pos;
+                else
+                {
+                    var k = dist / focal * renderScale;
+                    var inv = camRot.T;
+                    var right = inv.Apply(new Vec3(1, 0, 0));
+                    var up = inv.Apply(new Vec3(0, 1, 0));
+                    under = target + right * ((p.X - Bounds.Width / 2) * k) - up * ((p.Y - Bounds.Height / 2) * k);
+                }
+
+                // keep the point under the pointer where it is on screen
+                if (Focused != null && hit != Focused) Focused = null;
+                target = under + (target - under) * f;
+                dist = newDist;
+            }
+
             InvalidateVisual();
             e.Handled = true;
+        }
+
+        /// <summary>How close the camera may get: just above the surface of the nearest body.</summary>
+        private double MinDistance()
+        {
+            var nearest = 0.3;
+            foreach (var it in Items)
+            {
+                if (!it.IsBody || !it.Visible) continue;
+                var d = (it.Pos - target).Length;
+                if (d < it.Radius * 1.05) nearest = Math.Max(nearest, it.Radius * 1.08 - d);
+            }
+
+            return nearest;
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -722,7 +778,7 @@ namespace EDToolbox
             {
                 it.Visible = it.Kind != OrreryKind.Barycentre && Filter(it);
                 it.Cam = ToCam(it.Pos);
-                it.OnScreen = it.Cam.Z > 0.5;
+                it.OnScreen = it.Cam.Z > 0.05;
                 if (it.OnScreen)
                 {
                     var s = Project(it.Cam);
@@ -733,12 +789,18 @@ namespace EDToolbox
             }
 
             Background();
-            var bodies = Items.Where(i => i.Visible && i.IsBody && i.Cam.Z > i.Radius * 1.02).OrderByDescending(i => i.Cam.Z).ToList();
+            var bodies = Items.Where(i => i.Visible && i.IsBody && i.Cam.Length > i.Radius * 1.001).OrderByDescending(i => i.Cam.Z).ToList();
             foreach (var b in bodies) Sphere(b);
             foreach (var b in bodies.Where(b => b.Body.Rings.Any(r => !r.IsBelt))) Rings(b);
             if (ShowOrbits)
             {
                 foreach (var it in Items.Where(i => i.Visible && i.IsBody && i.Parent != null && i.Body.SemiMajorAxisAu > 0)) Orbit(it);
+            }
+
+            foreach (var s in Items.Where(i => i.IsStation).OrderByDescending(i => i.Cam.Z))
+            {
+                s.MeshDrawn = false;
+                if (s.Visible && s.Kind != OrreryKind.Settlement && s.Cam.Z > 0.05) DrawModel(s);
             }
 
             foreach (var b in bodies.Where(b => b.Kind == OrreryKind.Star)) Glow(b);
@@ -812,17 +874,21 @@ namespace EDToolbox
             var c = it.Cam;
             var R = it.Radius;
             var sc = Project(c);
-            var sr = focal * R / Math.Sqrt(Math.Max(1e-6, c.Z * c.Z - R * R)) + 1;
+            // very close (centre near or behind the screen plane): scan the whole screen, the ray test does the rest
+            var near = c.Z <= R * 1.05;
+            var sr = near ? double.MaxValue : focal * R / Math.Sqrt(Math.Max(1e-6, c.Z * c.Z - R * R)) + 1;
             if (sr < 0.6)
             {
                 Dot(sc, it);
                 return;
             }
 
-            int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
-            int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
+            int x0 = near ? 0 : Math.Max(0, (int)(sc.X - sr)), x1 = near ? bw - 1 : Math.Min(bw - 1, (int)(sc.X + sr) + 1);
+            int y0 = near ? 0 : Math.Max(0, (int)(sc.Y - sr)), y1 = near ? bh - 1 : Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
             if (x0 > x1 || y0 > y1) return;
-            var tex = BodyTextures.For(it.Body);
+            // close up: a 4× sharper texture (made in the background) and smooth sampling
+            var tex = sr > 160 ? BodyTextures.Detailed(it.Body, () => Avalonia.Threading.Dispatcher.UIThread.Post(InvalidateVisual)) : BodyTextures.For(it.Body);
+            var smooth = sr > 90;
             // camera → body: undo the y flip, the camera rotation, then the body's tilt and spin
             var toBody = BodyFrame(it.Body).T * camRot.T * FlipY;
             var star = it.Kind == OrreryKind.Star;
@@ -861,7 +927,7 @@ namespace EDToolbox
                     var nb = toBody.Apply(n);
                     var lon = Math.Atan2(nb.Z, nb.X);
                     var lat = Math.Asin(Math.Max(-1, Math.Min(1, nb.Y)));
-                    var texel = tex.Sample(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI);
+                    var texel = smooth ? tex.SampleSmooth(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI) : tex.Sample(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI);
                     var r = ((texel >> 16) & 255) / 255.0;
                     var g = ((texel >> 8) & 255) / 255.0;
                     var b = (texel & 255) / 255.0;
@@ -890,6 +956,75 @@ namespace EDToolbox
             });
         }
 
+        /// <summary>A station / carrier as a small lit 3D model (when it is at least a few pixels big).</summary>
+        private void DrawModel(OrreryItem it)
+        {
+            var size = focal * it.Radius / it.Cam.Z;
+            if (size < 5) return;
+            var mesh = StationModels.For(it.Station);
+            var h = BodyTextures.StableHash(it.Name);
+            var spin = it.Kind == OrreryKind.Carrier ? (h % 628) / 100.0 : (SimTime - new DateTime(2020, 1, 1)).TotalMinutes / 6 % 1.0 * 2 * Math.PI + h % 7;
+            var model = Mat3.RotY(spin) * Mat3.RotX(it.Kind == OrreryKind.Carrier ? 0 : ((h >> 4) % 100 - 50) / 300.0);
+            var toCam = FlipY * camRot;
+            var light = LightFor(it);
+            var L = light != null ? (light.Cam - it.Cam).Norm() : new Vec3(0, 0, -1);
+            var drew = false;
+            foreach (var t in mesh.Tris)
+            {
+                var a = it.Cam + toCam.Apply(model.Apply(t.a) * it.Radius);
+                var b = it.Cam + toCam.Apply(model.Apply(t.b) * it.Radius);
+                var c = it.Cam + toCam.Apply(model.Apply(t.c) * it.Radius);
+                if (a.Z < 0.05 || b.Z < 0.05 || c.Z < 0.05) continue;
+                var n = Cross(b - a, c - a).Norm();
+                if (n.Dot(a) > 0) n = n * -1; // two-sided: face the camera
+                var shade = t.glow ? 1.15 : 0.3 + 0.66 * Math.Max(0, n.Dot(L)) + 0.2 * Math.Abs(n.Dot(a.Norm())); // sun + a little fill from the viewer
+                drew |= Raster(a, b, c, t.rgb, shade);
+            }
+
+            it.MeshDrawn = drew;
+        }
+
+        private static Vec3 Cross(Vec3 u, Vec3 v) => new Vec3(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+
+        private bool Raster(Vec3 a, Vec3 b, Vec3 c, uint rgb, double shade)
+        {
+            var pa = Project(a);
+            var pb = Project(b);
+            var pc = Project(c);
+            var minX = Math.Max(0, (int)Math.Floor(Math.Min(pa.X, Math.Min(pb.X, pc.X))));
+            var maxX = Math.Min(bw - 1, (int)Math.Ceiling(Math.Max(pa.X, Math.Max(pb.X, pc.X))));
+            var minY = Math.Max(0, (int)Math.Floor(Math.Min(pa.Y, Math.Min(pb.Y, pc.Y))));
+            var maxY = Math.Min(bh - 1, (int)Math.Ceiling(Math.Max(pa.Y, Math.Max(pb.Y, pc.Y))));
+            if (minX > maxX || minY > maxY) return false;
+            var area = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+            if (Math.Abs(area) < 1e-9) return false;
+            var r = ((rgb >> 16) & 255) / 255.0 * shade;
+            var g = ((rgb >> 8) & 255) / 255.0 * shade;
+            var bl = (rgb & 255) / 255.0 * shade;
+            var col = Blend(0, r, g, bl, 1);
+            var any = false;
+            for (var y = minY; y <= maxY; y++)
+            {
+                var py = y + 0.5;
+                for (var x = minX; x <= maxX; x++)
+                {
+                    var px0 = x + 0.5;
+                    var w0 = ((pb.X - px0) * (pc.Y - py) - (pb.Y - py) * (pc.X - px0)) / area;
+                    var w1 = ((pc.X - px0) * (pa.Y - py) - (pc.Y - py) * (pa.X - px0)) / area;
+                    var w2 = 1 - w0 - w1;
+                    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                    var z = (float)(w0 * a.Z + w1 * b.Z + w2 * c.Z);
+                    var i = y * bw + x;
+                    if (z >= zb[i]) continue;
+                    zb[i] = z;
+                    px[i] = col;
+                    any = true;
+                }
+            }
+
+            return any;
+        }
+
         private static readonly Mat3 FlipY = new Mat3 { A = 1, E = -1, I = 1 };
 
         /// <summary>Bodies too small to draw: a dot in their colour.</summary>
@@ -916,7 +1051,13 @@ namespace EDToolbox
             var sr = focal * outer / Math.Max(0.5, c.Z - outer) + 2;
             int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
             int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
-            if (c.Z - outer < 0.5) return;
+            if (c.Z - outer < 0.5)
+            {
+                x0 = 0;
+                y0 = 0;
+                x1 = bw - 1;
+                y1 = bh - 1;
+            }
             var nc = axis.Dot(c);
             var seed = (int)(BodyTextures.StableHash(it.Name) % 1000);
             var lightItem = LightFor(it);
@@ -976,7 +1117,7 @@ namespace EDToolbox
 
         private void Line(Vec3 a, Vec3 b, (double r, double g, double b) col, double alpha)
         {
-            if (a.Z < 0.5 || b.Z < 0.5) return;
+            if (a.Z < 0.05 || b.Z < 0.05) return;
             var pa = Project(a);
             var pb = Project(b);
             var dx = pb.X - pa.X;
@@ -1038,6 +1179,14 @@ namespace EDToolbox
 
         // ------------------------------------------------------------------ vector overlay (stations, labels, selection)
 
+        /// <summary>"Fleet carrier", "Squadron carrier", "Coriolis starport"… for the label line above a station's name.</summary>
+        public static string StationTypeName(NearStation st)
+        {
+            var t = st?.Type ?? "";
+            if (st != null && st.IsCarrier) return t.IndexOf("Squadron", StringComparison.OrdinalIgnoreCase) >= 0 ? "Squadron carrier" : "Fleet carrier";
+            return string.IsNullOrEmpty(t) ? "Station" : char.ToUpper(t[0]) + t.Substring(1).ToLowerInvariant();
+        }
+
         private static IBrush StationBrush(OrreryItem it) => it.Kind == OrreryKind.Carrier ? Look.Purple : it.Kind == OrreryKind.Settlement ? Look.Warn : Look.Info;
 
         private bool Occluded(OrreryItem it)
@@ -1048,13 +1197,22 @@ namespace EDToolbox
             return zb[y * bw + x] < it.Cam.Z - 0.3;
         }
 
+        /// <summary>A body whose centre is hidden behind another body.</summary>
+        private bool BehindSomething(OrreryItem it)
+        {
+            var x = (int)(it.Screen.X * renderScale);
+            var y = (int)(it.Screen.Y * renderScale);
+            if (x < 0 || y < 0 || x >= bw || y >= bh) return false;
+            return zb[y * bw + x] < it.Cam.Z - it.Radius * 1.1;
+        }
+
         private void Overlay(DrawingContext ctx)
         {
             labelRects.Clear();
             var outline = new Pen(new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), 1);
 
             // stations and settlements
-            foreach (var s in Items.Where(i => i.IsStation && i.Visible && i.OnScreen).OrderByDescending(i => i.Cam.Z))
+            foreach (var s in Items.Where(i => i.IsStation && i.Visible && i.OnScreen && !i.MeshDrawn).OrderByDescending(i => i.Cam.Z))
             {
                 if (Occluded(s)) continue;
                 var p = s.Screen;
@@ -1092,7 +1250,7 @@ namespace EDToolbox
             // selection / hover / focus rings
             void Ring(OrreryItem it, IBrush b, double thick)
             {
-                if (it == null || !it.OnScreen) return;
+                if (it == null || !it.OnScreen || it.ScreenRadius > 260) return;
                 var r = Math.Max(it.ScreenRadius + 5, it.IsStation ? 8 : 9);
                 ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
             }
@@ -1106,41 +1264,52 @@ namespace EDToolbox
             if (hover != null && hover != Selected) candidates.Add(hover);
             if (LabelMode > 0)
             {
-                candidates.AddRange(Items.Where(i => i.Visible && i.OnScreen && i != Selected && i != hover && i.Kind != OrreryKind.Barycentre && (!i.IsStation || LabelMode == 2))
+                candidates.AddRange(Items.Where(i => i.Visible && i.OnScreen && i != Selected && i != hover && i.Kind != OrreryKind.Barycentre && (!i.IsStation || LabelMode == 2 || i.Kind != OrreryKind.Settlement))
                                          .Where(i => LabelMode == 2 || i.Kind == OrreryKind.Star || i.Kind == OrreryKind.Planet || i.ScreenRadius > 9)
                                          .OrderBy(i => i.Kind == OrreryKind.Star ? 0 : 1).ThenByDescending(i => i.ScreenRadius));
             }
 
             foreach (var it in candidates)
             {
-                if (!it.OnScreen || (it.IsStation && Occluded(it) && it != Selected)) continue;
+                if (!it.OnScreen || (it.IsStation && !it.MeshDrawn && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
                 var name = SystemLayoutParser.ShortName(it.Name, Layout?.Name);
                 if (string.IsNullOrEmpty(name)) name = it.Name;
                 var ls = it.DistanceLs;
-                var sub = ls.HasValue ? (ls.Value < 0.5 ? "arrival star" : $"{ls.Value:N0} Ls") : "";
-                var at = new Point(it.Screen.X + Math.Max(it.ScreenRadius, 4) * 0.75 + 6, it.Screen.Y - Math.Max(it.ScreenRadius, 4) * 0.75 - 14);
+                var sub = ls.HasValue ? (ls.Value < 0.5 ? "0 Ls · arrival star" : $"{ls.Value:N0} Ls") : it.IsStation ? "distance not known" : "";
+                var kindLine = it.IsStation ? StationTypeName(it.Station) : null;
                 var brush = it == Selected ? Brushes.White : it.IsStation ? StationBrush(it) : new SolidColorBrush(Color.FromArgb(0xE8, 0xE6, 0xEC, 0xF5));
+                var t0 = kindLine != null ? Charts.Text(kindLine, 10, StationBrush(it), FontWeight.Medium) : null;
                 var t1 = Charts.Text(name, it == Selected ? 13 : 11.5, brush, FontWeight.SemiBold);
                 var t2 = Charts.Text(sub, 10.5, new SolidColorBrush(Color.FromArgb(0xC0, 0xB8, 0xC4, 0xD8)));
-                var rect = new Rect(at.X - 3, at.Y - 2, Math.Max(t1.Width, t2.Width) + 8, t1.Height + t2.Height + 4);
+                var width = Math.Max(t1.Width, Math.Max(t2.Width, t0?.Width ?? 0));
+                var height = (t0?.Height ?? 0) + t1.Height + (sub.Length > 0 ? t2.Height : 0);
+                // stations and carriers: type, name and distance stacked above the icon; bodies: beside them
+                var at = it.IsStation
+                    ? new Point(it.Screen.X - width / 2, it.Screen.Y - Math.Max(it.ScreenRadius, 5) - 8 - height)
+                    : new Point(it.Screen.X + Math.Max(it.ScreenRadius, 4) * 0.75 + 6, it.Screen.Y - Math.Max(it.ScreenRadius, 4) * 0.75 - 14);
+                var rect = new Rect(at.X - 3, at.Y - 2, width + 8, height + 4);
                 var forced = it == Selected || it == hover;
                 if (!forced && labelRects.Any(r => r.Intersects(rect))) continue;
                 labelRects.Add(rect);
-                if (forced) ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(0xA8, 0x05, 0x06, 0x0B)), null, new RoundedRect(rect, 6));
-                else
+                if (forced || it.IsStation) ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(forced ? (byte)0xA8 : (byte)0x80, 0x05, 0x06, 0x0B)), null, new RoundedRect(rect, 6));
+                else ctx.DrawText(Charts.Text(name, 11.5, new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), FontWeight.SemiBold), new Point(at.X + 1, at.Y + 1));
+
+                var y = at.Y;
+                if (t0 != null)
                 {
-                    ctx.DrawText(Charts.Text(name, 11.5, new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), FontWeight.SemiBold), new Point(at.X + 1, at.Y + 1));
+                    ctx.DrawText(t0, new Point(at.X, y));
+                    y += t0.Height;
                 }
 
-                ctx.DrawText(t1, at);
-                if (sub.Length > 0) ctx.DrawText(t2, new Point(at.X, at.Y + t1.Height));
+                ctx.DrawText(t1, new Point(at.X, y));
+                if (sub.Length > 0) ctx.DrawText(t2, new Point(at.X, y + t1.Height));
             }
 
             // time + help
             var light = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF));
             var when = Charts.Text($"{SimTime.ToLocalTime():d MMM yyyy HH:mm}" + (DaysPerSecond != 0 ? $"   ·   ×{Speed(DaysPerSecond)}" : ""), 11, light);
             ctx.DrawText(when, new Point(14, Bounds.Height - 24));
-            var help = Charts.Text("drag: rotate   ·   right drag: pan   ·   wheel: zoom   ·   double click: focus   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
+            var help = Charts.Text("left drag: move   ·   right drag: rotate   ·   wheel: zoom at the pointer   ·   double click: fly to   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
             ctx.DrawText(help, new Point(Bounds.Width - help.Width - 14, Bounds.Height - 24));
         }
 
