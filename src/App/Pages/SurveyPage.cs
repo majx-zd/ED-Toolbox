@@ -536,7 +536,9 @@ namespace EDToolbox
             var title = Title(name);
             title.FontSize = 30;
             var root = new DockPanel { Margin = new Thickness(26, 18, 26, 20) };
-            var head = V(2, title, status);
+            var map3d = Btn("3D map ⧉", () => SystemMapWindow.Open(tree.Layout?.Id64 ?? id64, tree.Layout?.Name ?? name), BtnKind.Soft, "The system as a 3D orrery in its own window");
+            map3d.VerticalAlignment = VerticalAlignment.Top;
+            var head = Dock(map3d, V(2, title, status));
             head.Margin = new Thickness(0, 0, 0, 14);
             DockPanel.SetDock(head, Avalonia.Controls.Dock.Top);
             root.Children.Add(head);

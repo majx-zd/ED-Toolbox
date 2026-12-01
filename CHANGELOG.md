@@ -3,6 +3,15 @@
 All notable changes to ED Toolbox 2. Newest first.
 
 ## Unreleased
+- **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
+  - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.
+  - Turn it, zoom, pan, double click to fly to a body and its moons; run time forward to watch the orbits.
+  - Planets and stars have their own drawn textures (gas giant bands, oceans and continents, ice, craters, star spots), lit by their star.
+  - Orbits use the real orbital elements from Spansh or your journal (Scan / ScanBaryCentre), moved to the current time; distances are compressed so everything fits.
+  - Filters: stars, planets, moons, stations, settlements, carriers; landable, bio, geo, rings, valuable, terraformable. A list of every location sorted by distance, and details of the selected one.
+  - Opened for your own system, it follows your jumps.
+- **New: Titans layer** on the Galaxy map: the eight Thargoid Titans, where they arrived and when they were destroyed.
+- **New: Thargoid war layer** on the Galaxy map: systems in Alert / Invasion / Controlled / Titan / Recovery, from your journals and from Spansh ("Load war states here").
 - **Colonisation → System planner, rebuilt like Raven Colonial**:
   - The system as a real tree: stars, planets, moons, rings and belts joined by tree lines, with collapse / expand and "only bodies with facilities".
   - Drawn icons for every star class (incl. black holes, neutron stars, white dwarfs), planet type (gas giants, Earth-like, water, ammonia, icy, rocky, metal-rich…), rings, and each facility kind (Coriolis, Orbis, Ocellus, Dodec, asteroid base, outposts, installations, surface ports, settlements, hubs).

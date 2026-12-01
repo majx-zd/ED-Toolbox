@@ -1,0 +1,1149 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using EDEngineer.Outfitting.Engine;
+
+namespace EDToolbox
+{
+    public struct Vec3
+    {
+        public double X, Y, Z;
+        public Vec3(double x, double y, double z)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+        }
+
+        public static Vec3 operator +(Vec3 a, Vec3 b) => new Vec3(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static Vec3 operator -(Vec3 a, Vec3 b) => new Vec3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static Vec3 operator *(Vec3 a, double k) => new Vec3(a.X * k, a.Y * k, a.Z * k);
+        public double Dot(Vec3 b) => X * b.X + Y * b.Y + Z * b.Z;
+        public double Length => Math.Sqrt(X * X + Y * Y + Z * Z);
+        public Vec3 Norm()
+        {
+            var l = Length;
+            return l < 1e-12 ? new Vec3(0, 0, 0) : this * (1 / l);
+        }
+    }
+
+    /// <summary>Row-major 3×3 rotation.</summary>
+    public struct Mat3
+    {
+        public double A, B, C, D, E, F, G, H, I;
+
+        public static Mat3 Identity => new Mat3 { A = 1, E = 1, I = 1 };
+        public static Mat3 RotX(double t) => new Mat3 { A = 1, E = Math.Cos(t), F = -Math.Sin(t), H = Math.Sin(t), I = Math.Cos(t) };
+        public static Mat3 RotY(double t) => new Mat3 { A = Math.Cos(t), C = Math.Sin(t), E = 1, G = -Math.Sin(t), I = Math.Cos(t) };
+        public static Mat3 RotZ(double t) => new Mat3 { A = Math.Cos(t), B = -Math.Sin(t), D = Math.Sin(t), E = Math.Cos(t), I = 1 };
+
+        public static Mat3 operator *(Mat3 m, Mat3 n) => new Mat3
+        {
+            A = m.A * n.A + m.B * n.D + m.C * n.G, B = m.A * n.B + m.B * n.E + m.C * n.H, C = m.A * n.C + m.B * n.F + m.C * n.I,
+            D = m.D * n.A + m.E * n.D + m.F * n.G, E = m.D * n.B + m.E * n.E + m.F * n.H, F = m.D * n.C + m.E * n.F + m.F * n.I,
+            G = m.G * n.A + m.H * n.D + m.I * n.G, H = m.G * n.B + m.H * n.E + m.I * n.H, I = m.G * n.C + m.H * n.F + m.I * n.I
+        };
+
+        public Vec3 Apply(Vec3 v) => new Vec3(A * v.X + B * v.Y + C * v.Z, D * v.X + E * v.Y + F * v.Z, G * v.X + H * v.Y + I * v.Z);
+        public Mat3 T => new Mat3 { A = A, B = D, C = G, D = B, E = E, F = H, G = C, H = F, I = I };
+    }
+
+    public enum OrreryKind
+    {
+        Star,
+        Planet,
+        Moon,
+        Barycentre,
+        Station,
+        Settlement,
+        Carrier
+    }
+
+    /// <summary>One thing on the system map: a body (star / planet / moon), a barycentre, or a station.</summary>
+    public class OrreryItem
+    {
+        public OrreryKind Kind;
+        public LayoutBody Body;
+        public NearStation Station;
+        public OrreryItem Parent;
+        public List<OrreryItem> Children = new List<OrreryItem>();
+        public double Radius;            // display units
+        public Vec3 Pos;                 // display space
+        public Vec3 Cam;                 // camera space
+        public Point Screen;
+        public double ScreenRadius;
+        public bool OnScreen;
+        public bool Visible = true;
+        public int Index;                // station slot around its body
+        /// <summary>Station placed by its distance from arrival (Spansh didn't say which body it orbits).</summary>
+        public bool NearBody;
+
+        public string Name => Body?.Name ?? Station?.Name ?? "";
+        public double? DistanceLs => Body?.DistanceLs ?? Station?.DistanceLs ?? Parent?.DistanceLs;
+        public bool IsBody => Kind == OrreryKind.Star || Kind == OrreryKind.Planet || Kind == OrreryKind.Moon;
+        public bool IsStation => Kind == OrreryKind.Station || Kind == OrreryKind.Settlement || Kind == OrreryKind.Carrier;
+    }
+
+    /// <summary>
+    /// 3D orrery of one system, drawn in software: textured, lit spheres, rings, orbits from the real orbital elements
+    /// (Spansh or your journal) moved to the current time, with distances compressed so moons and far companions fit
+    /// on one screen. Left drag = rotate, right drag = pan, wheel = zoom, click = select, double click = focus.
+    /// </summary>
+    public class Orrery : Control
+    {
+        private const double AuPerLs = 1 / 499.004784;
+        private const double OrbitScale = 120;      // display units for 1 AU (before compression)
+        private const double Compression = 0.4;     // distance exponent
+
+        public SystemLayout Layout { get; private set; }
+        public List<OrreryItem> Items { get; } = new List<OrreryItem>();
+        public OrreryItem Selected { get; private set; }
+        public OrreryItem Focused { get; private set; }
+        public event Action<OrreryItem> SelectionChanged;
+
+        // view options
+        public bool ShowOrbits = true;
+        public int LabelMode = 1;   // 0 none, 1 main, 2 all
+        public Func<OrreryItem, bool> Filter = _ => true;
+
+        // time
+        public DateTime SimTime = DateTime.UtcNow;
+        public double DaysPerSecond;
+        public event Action TimeChanged;
+
+        // camera
+        private double yaw = 0.6, pitch = 0.45, dist = 600, fov = 50 * Math.PI / 180;
+        private Vec3 target;
+        private double tweenFrom, tweenTo = -1, tweenT;
+        private Vec3 tweenTargetFrom;
+        private Mat3 camRot;
+        private double focal, cx0, cy0;
+
+        // buffers
+        private WriteableBitmap bmp;
+        private uint[] px;
+        private float[] zb;
+        private int bw, bh;
+        private double renderScale = 1;
+        private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        private DateTime lastTick = DateTime.UtcNow;
+        private static readonly Vec3[] starfield = MakeStarfield();
+
+        private Point? dragFrom;
+        private Point last;
+        private bool dragged, panning;
+        private OrreryItem hover;
+        private readonly List<Rect> labelRects = new List<Rect>();
+
+        public Orrery()
+        {
+            ClipToBounds = true;
+            Focusable = true;
+            timer.Tick += (s, e) => Tick();
+            DetachedFromVisualTree += (s, e) => timer.Stop();
+        }
+
+        // ------------------------------------------------------------------ model
+
+        public void SetLayout(SystemLayout layout)
+        {
+            Layout = layout;
+            Items.Clear();
+            Selected = Focused = null;
+            if (layout == null)
+            {
+                InvalidateVisual();
+                return;
+            }
+
+            var byId = new Dictionary<int, OrreryItem>();
+            foreach (var b in layout.Barycentres.Where(b => b.BodyId >= 0))
+                byId[b.BodyId] = new OrreryItem { Kind = OrreryKind.Barycentre, Body = b };
+            var bodies = new List<OrreryItem>();
+            foreach (var b in layout.Bodies)
+            {
+                var it = new OrreryItem { Kind = b.IsStar ? OrreryKind.Star : OrreryKind.Planet, Body = b };
+                bodies.Add(it);
+                if (b.BodyId >= 0) byId[b.BodyId] = it;
+            }
+
+            var all = byId.Values.Concat(bodies.Where(b => b.Body.BodyId < 0)).ToList();
+            foreach (var it in all)
+            {
+                foreach (var id in it.Body.ParentIds)
+                {
+                    if (id != it.Body.BodyId && byId.TryGetValue(id, out var p))
+                    {
+                        it.Parent = p;
+                        p.Children.Add(it);
+                        break;
+                    }
+                }
+            }
+
+            // planets orbiting planets are moons
+            foreach (var it in bodies.Where(b => b.Kind == OrreryKind.Planet))
+            {
+                var p = it.Parent;
+                while (p != null && p.Kind == OrreryKind.Barycentre) p = p.Parent;
+                if (p != null && p.Kind == OrreryKind.Planet) it.Kind = OrreryKind.Moon;
+            }
+
+            foreach (var it in all) it.Radius = DisplayRadius(it);
+            Items.AddRange(all);
+
+            // stations: around / on their body; carriers and unassigned ones around the main star at their distance
+            var main = bodies.FirstOrDefault(b => b.Body.MainStar) ?? bodies.FirstOrDefault(b => b.Kind == OrreryKind.Star);
+            foreach (var b in bodies)
+            {
+                var i = 0;
+                foreach (var st in b.Body.Stations)
+                {
+                    var s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = b, Index = i++, Radius = 0.6 };
+                    b.Children.Add(s);
+                    Items.Add(s);
+                }
+            }
+
+            // Spansh lists many orbital stations at system level without their body: put each next to the body at
+            // (nearly) the same distance from arrival; carriers and the rest go around the main star
+            var j = 0;
+            var slots = new Dictionary<OrreryItem, int>();
+            foreach (var st in layout.UnassignedStations)
+            {
+                OrreryItem near = null;
+                if (!st.IsCarrier && st.DistanceLs.HasValue)
+                {
+                    near = bodies.Where(b => b.Body.DistanceLs.HasValue && b.Kind != OrreryKind.Star)
+                                 .OrderBy(b => Math.Abs(b.Body.DistanceLs.Value - st.DistanceLs.Value)).FirstOrDefault();
+                    if (near != null && Math.Abs(near.Body.DistanceLs.Value - st.DistanceLs.Value) > Math.Max(3, st.DistanceLs.Value * 0.004)) near = null;
+                }
+
+                OrreryItem s;
+                if (near != null)
+                {
+                    slots.TryGetValue(near, out var n);
+                    slots[near] = n + 1;
+                    s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = near, Index = near.Body.Stations.Count + n, Radius = 0.6, NearBody = true };
+                    near.Children.Add(s);
+                }
+                else s = new OrreryItem { Kind = StationKind(st), Station = st, Parent = main, Index = j++, Radius = 0.6 };
+
+                Items.Add(s);
+            }
+
+            Recompute();
+            FitAll();
+        }
+
+        private static OrreryKind StationKind(NearStation st) => st.IsCarrier ? OrreryKind.Carrier : st.IsSettlement ? OrreryKind.Settlement : OrreryKind.Station;
+
+        private static double DisplayRadius(OrreryItem it)
+        {
+            var b = it.Body;
+            switch (it.Kind)
+            {
+                case OrreryKind.Barycentre:
+                    return 0;
+                case OrreryKind.Star:
+                    var st = b.SubType ?? "";
+                    if (st.IndexOf("Black Hole", StringComparison.OrdinalIgnoreCase) >= 0) return 9;
+                    if (st.StartsWith("Neutron") || st.StartsWith("White Dwarf")) return 7;
+                    return 8 + 7 * Math.Pow(Math.Max(0.05, b.SolarRadius ?? (b.Radius.HasValue ? b.Radius.Value / 695_700 : 1)), 0.35);
+                default:
+                    var km = b.Radius ?? (it.Kind == OrreryKind.Moon ? 1500 : 6000);
+                    return 1.6 + 3.2 * Math.Sqrt(Math.Max(0.01, km / 6371));
+            }
+        }
+
+        // ------------------------------------------------------------------ orbits
+
+        private static double Deg(double? d) => (d ?? 0) * Math.PI / 180;
+
+        /// <summary>Position on the orbit (AU, true scale) for a mean anomaly offset; y is "up" (orbital normal).</summary>
+        private static Vec3 Kepler(LayoutBody b, double meanAnomaly)
+        {
+            var a = b.SemiMajorAxisAu ?? 0;
+            var e = Math.Max(0, Math.Min(0.97, b.Eccentricity ?? 0));
+            var E = meanAnomaly;
+            for (var k = 0; k < 12; k++)
+            {
+                var dE = (E - e * Math.Sin(E) - meanAnomaly) / (1 - e * Math.Cos(E));
+                E -= dE;
+                if (Math.Abs(dE) < 1e-9) break;
+            }
+
+            var xp = a * (Math.Cos(E) - e);
+            var yp = a * Math.Sqrt(1 - e * e) * Math.Sin(E);
+            var m = Mat3.RotZ(Deg(b.AscendingNodeDeg)) * Mat3.RotX(Deg(b.InclinationDeg)) * Mat3.RotZ(Deg(b.ArgPeriapsisDeg));
+            var v = m.Apply(new Vec3(xp, yp, 0));
+            return new Vec3(v.X, v.Z, v.Y);
+        }
+
+        private double MeanAnomalyNow(LayoutBody b)
+        {
+            var m0 = b.MeanAnomalyDeg.HasValue ? Deg(b.MeanAnomalyDeg) : (BodyTextures.StableHash(b.Name ?? "") % 6283) / 1000.0;
+            var p = b.OrbitDays ?? 0;
+            if (p <= 0) return m0;
+            var dt = (SimTime - (b.MeanAnomalyTime ?? SimTime)).TotalDays;
+            return m0 + 2 * Math.PI * (dt / p % 1.0);
+        }
+
+        /// <summary>True offset (AU) → display offset: direction kept, distance compressed, clear of the parent's sphere.</summary>
+        private static Vec3 Compress(Vec3 au, double parentRadius)
+        {
+            var d = au.Length;
+            if (d < 1e-12) return new Vec3(0, 0, 0);
+            return au * ((parentRadius * 1.25 + OrbitScale * Math.Pow(d, Compression)) / d);
+        }
+
+        /// <summary>How far children start from a body's centre: past its sphere and its rings.</summary>
+        private static double Clearance(OrreryItem p)
+        {
+            if (p == null) return 0;
+            // a barycentre has no sphere: keep its bodies (binary stars, Pluto and Charon…) from overlapping
+            if (p.Kind == OrreryKind.Barycentre) return p.Children.Where(c => c.IsBody).Select(c => c.Radius).DefaultIfEmpty(0).Max() * 0.85;
+            return p.Radius * (p.Body != null && p.Body.Rings.Any(r => !r.IsBelt) ? 1.75 : 1);
+        }
+
+        private Vec3 DisplayOffset(OrreryItem it, double meanAnomaly)
+        {
+            var b = it.Body;
+            if (b?.SemiMajorAxisAu > 0) return Compress(Kepler(b, meanAnomaly), Clearance(it.Parent));
+            if (it.Parent == null) return new Vec3(0, 0, 0);
+            // no orbit data (e.g. not scanned in detail): use the distance from arrival difference, on a stable bearing
+            var ls = Math.Abs((b?.DistanceLs ?? 0) - (it.Parent.DistanceLs ?? 0));
+            var au = Math.Max(ls * AuPerLs, it.Kind == OrreryKind.Moon ? 0.002 : 0.05);
+            var ang = (BodyTextures.StableHash(it.Name) % 6283) / 1000.0;
+            return Compress(new Vec3(Math.Cos(ang) * au, 0, Math.Sin(ang) * au), Clearance(it.Parent));
+        }
+
+        private void Recompute()
+        {
+            var done = new HashSet<OrreryItem>();
+            Vec3 Place(OrreryItem it)
+            {
+                if (done.Contains(it)) return it.Pos;
+                done.Add(it);
+                var parent = it.Parent != null ? Place(it.Parent) : new Vec3(0, 0, 0);
+                if (it.IsStation) it.Pos = parent + StationOffset(it);
+                else it.Pos = parent + DisplayOffset(it, it.Body != null ? MeanAnomalyNow(it.Body) : 0);
+                return it.Pos;
+            }
+
+            foreach (var it in Items) Place(it);
+            if (Focused != null && tweenTo < 0) target = Focused.Pos;
+        }
+
+        private Vec3 StationOffset(OrreryItem s)
+        {
+            var p = s.Parent;
+            if (p == null) return new Vec3(0, 0, 0);
+            var golden = 2.39996323;
+            var spin = (SimTime - DateTime.UtcNow.Date).TotalDays * 2 * Math.PI / 0.3;
+            if (s.Kind == OrreryKind.Carrier || p.Body == null || (!s.NearBody && !p.Body.Stations.Contains(s.Station)))
+            {
+                // unassigned (carriers, megaships…): around the main star at their distance from arrival
+                var au = Math.Max(0.02, (s.Station.DistanceLs ?? 10) * AuPerLs);
+                var a = s.Index * golden;
+                return Compress(new Vec3(Math.Cos(a) * au, 0.02 * Math.Sin(a * 3), Math.Sin(a) * au), p.Radius);
+            }
+
+            if (s.Kind == OrreryKind.Settlement)
+            {
+                // on the surface, at a stable spot (the data has no coordinates)
+                var h = BodyTextures.StableHash(s.Name);
+                var lat = ((h % 1000) / 1000.0 - 0.5) * 2.2;
+                var lon = (h / 1000 % 6283) / 1000.0;
+                var r = p.Radius * 1.02;
+                var local = new Vec3(Math.Cos(lat) * Math.Cos(lon) * r, Math.Sin(lat) * r, Math.Cos(lat) * Math.Sin(lon) * r);
+                return BodyFrame(p.Body).Apply(local);
+            }
+
+            var ang = s.Index * golden + spin * 0.02;
+            var rr = Clearance(p) * 1.15 + p.Radius * 0.4 + 1.5;
+            return new Vec3(Math.Cos(ang) * rr, Math.Sin(s.Index * 1.3) * p.Radius * 0.15, Math.Sin(ang) * rr);
+        }
+
+        private double BodySpin(LayoutBody b)
+        {
+            var days = b?.RotationDays ?? 0;
+            if (Math.Abs(days) < 1e-6) return 0;
+            return (SimTime - new DateTime(2020, 1, 1)).TotalDays / days % 1.0 * 2 * Math.PI;
+        }
+
+        /// <summary>Body orientation: axial tilt, then spin about its axis.</summary>
+        private Mat3 BodyFrame(LayoutBody b) => Mat3.RotX(b?.AxialTiltRad ?? 0) * Mat3.RotY(-BodySpin(b));
+
+        // ------------------------------------------------------------------ camera
+
+        private Vec3 ToCam(Vec3 world)
+        {
+            var v = camRot.Apply(world - target);
+            return new Vec3(v.X, -v.Y, v.Z + dist);
+        }
+
+        private Point Project(Vec3 cam) => new Point(cx0 + focal * cam.X / cam.Z, cy0 + focal * cam.Y / cam.Z);
+
+        private double Extent(IEnumerable<OrreryItem> items, Vec3 around) =>
+            items.Where(i => i.Visible).Select(i => (i.Pos - around).Length + i.Radius).DefaultIfEmpty(50).Max();
+
+        public void FitAll()
+        {
+            Focused = null;
+            var ext = Math.Max(30, Extent(Items.Where(i => i.IsBody), new Vec3(0, 0, 0)));
+            TweenTo(new Vec3(0, 0, 0), ext / Math.Tan(fov / 2) * 1.05);
+        }
+
+        public void FocusOn(OrreryItem it)
+        {
+            if (it == null) return;
+            var body = it.IsStation && it.Kind != OrreryKind.Carrier ? it.Parent : it;
+            Focused = body;
+            var kids = Items.Where(i => i != body && IsDescendant(i, body) && i.IsBody).ToList();
+            var ext = Math.Max(body.Radius * 3.2, kids.Count > 0 ? Extent(kids, body.Pos) * 1.05 : 0);
+            ext = Math.Max(ext, 8);
+            // look at it from the lit side
+            if (body.Kind != OrreryKind.Star)
+            {
+                var light = LightFor(body);
+                if (light != null)
+                {
+                    var l = light.Pos - body.Pos;
+                    if (Math.Abs(l.X) + Math.Abs(l.Z) > 1e-6) yawGoal = Math.Atan2(l.X, -l.Z) + 1.05;
+                }
+            }
+
+            TweenTo(body.Pos, ext / Math.Tan(fov / 2) * 1.1);
+            Select(it);
+        }
+
+        private static bool IsDescendant(OrreryItem it, OrreryItem of)
+        {
+            for (var p = it.Parent; p != null; p = p.Parent)
+                if (p == of) return true;
+            return false;
+        }
+
+        private double? yawGoal;
+        private double yawFrom;
+
+        private void TweenTo(Vec3 t, double d)
+        {
+            yawFrom = yaw;
+            if (yawGoal.HasValue)
+            {
+                // shortest way round
+                var g = yawGoal.Value;
+                while (g - yaw > Math.PI) g -= 2 * Math.PI;
+                while (g - yaw < -Math.PI) g += 2 * Math.PI;
+                yawGoal = g;
+            }
+
+            tweenTargetFrom = target;
+            tweenFrom = dist;
+            tweenTo = Math.Max(5, d);
+            tweenT = 0;
+            pendingTarget = t;
+            EnsureTimer();
+            InvalidateVisual();
+        }
+
+        private Vec3 pendingTarget;
+
+        public void Select(OrreryItem it)
+        {
+            Selected = it;
+            SelectionChanged?.Invoke(it);
+            InvalidateVisual();
+        }
+
+        public void ResetTime()
+        {
+            SimTime = DateTime.UtcNow;
+            Recompute();
+            TimeChanged?.Invoke();
+            InvalidateVisual();
+        }
+
+        public void SetSpeed(double daysPerSecond)
+        {
+            DaysPerSecond = daysPerSecond;
+            lastTick = DateTime.UtcNow;
+            EnsureTimer();
+        }
+
+        private void EnsureTimer()
+        {
+            if (!timer.IsEnabled)
+            {
+                lastTick = DateTime.UtcNow;
+                timer.Start();
+            }
+        }
+
+        private void Tick()
+        {
+            var now = DateTime.UtcNow;
+            var dt = (now - lastTick).TotalSeconds;
+            lastTick = now;
+            var busy = false;
+            if (DaysPerSecond != 0)
+            {
+                SimTime = SimTime.AddDays(DaysPerSecond * dt);
+                Recompute();
+                TimeChanged?.Invoke();
+                busy = true;
+            }
+
+            if (tweenTo > 0)
+            {
+                tweenT = Math.Min(1, tweenT + dt / 0.45);
+                var k = 1 - Math.Pow(1 - tweenT, 3);
+                var goal = Focused?.Pos ?? pendingTarget;
+                target = tweenTargetFrom + (goal - tweenTargetFrom) * k;
+                dist = tweenFrom * Math.Pow(tweenTo / tweenFrom, k);
+                if (yawGoal.HasValue) yaw = yawFrom + (yawGoal.Value - yawFrom) * k;
+                if (tweenT >= 1)
+                {
+                    tweenTo = -1;
+                    yawGoal = null;
+                }
+                busy = true;
+            }
+            else if (Focused != null) target = Focused.Pos;
+
+            if (busy) InvalidateVisual();
+            else
+            {
+                timer.Stop();
+                InvalidateVisual();
+            }
+        }
+
+        // ------------------------------------------------------------------ input
+
+        protected override void OnPointerPressed(PointerPressedEventArgs e)
+        {
+            var pt = e.GetCurrentPoint(this);
+            dragFrom = last = pt.Position;
+            dragged = false;
+            panning = pt.Properties.IsRightButtonPressed || pt.Properties.IsMiddleButtonPressed || (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            e.Pointer.Capture(this);
+            Focus();
+            if (e.ClickCount == 2 && pt.Properties.IsLeftButtonPressed)
+            {
+                var hit = HitTest(pt.Position);
+                if (hit != null) FocusOn(hit);
+                else FitAll();
+                dragFrom = null;
+            }
+
+            e.Handled = true;
+        }
+
+        protected override void OnPointerMoved(PointerEventArgs e)
+        {
+            var p = e.GetPosition(this);
+            if (dragFrom.HasValue)
+            {
+                var d = p - last;
+                if (Math.Abs(p.X - dragFrom.Value.X) + Math.Abs(p.Y - dragFrom.Value.Y) > 3) dragged = true;
+                if (dragged)
+                {
+                    if (panning)
+                    {
+                        // move the target in the camera plane
+                        var k = dist / focal;
+                        var inv = camRot.T;
+                        var right = inv.Apply(new Vec3(1, 0, 0));
+                        var up = inv.Apply(new Vec3(0, 1, 0));
+                        target = target - right * (d.X * k) + up * (d.Y * k);
+                        Focused = null;
+                        tweenTo = -1;
+                    }
+                    else
+                    {
+                        yawGoal = null;
+                        yaw += d.X * 0.008;
+                        pitch = Math.Max(-1.52, Math.Min(1.52, pitch + d.Y * 0.008));
+                    }
+
+                    InvalidateVisual();
+                }
+
+                last = p;
+                return;
+            }
+
+            var h = HitTest(p);
+            if (h != hover)
+            {
+                hover = h;
+                Cursor = h != null ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
+                InvalidateVisual();
+            }
+        }
+
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
+        {
+            if (dragFrom.HasValue && !dragged && !panning)
+            {
+                var hit = HitTest(e.GetPosition(this));
+                if (hit != null) Select(hit);
+            }
+
+            dragFrom = null;
+            e.Pointer.Capture(null);
+            InvalidateVisual();
+        }
+
+        protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+        {
+            tweenTo = -1;
+            dist = Math.Max(4, Math.Min(2e6, dist * Math.Pow(1.18, -e.Delta.Y)));
+            InvalidateVisual();
+            e.Handled = true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            switch (e.Key)
+            {
+                case Key.Left:
+                    yaw -= 0.08;
+                    break;
+                case Key.Right:
+                    yaw += 0.08;
+                    break;
+                case Key.Up:
+                    pitch = Math.Min(1.52, pitch + 0.06);
+                    break;
+                case Key.Down:
+                    pitch = Math.Max(-1.52, pitch - 0.06);
+                    break;
+                case Key.Add:
+                case Key.OemPlus:
+                    dist /= 1.25;
+                    break;
+                case Key.Subtract:
+                case Key.OemMinus:
+                    dist *= 1.25;
+                    break;
+                case Key.Home:
+                    FitAll();
+                    break;
+                case Key.Enter:
+                    if (Selected != null) FocusOn(Selected);
+                    break;
+                default:
+                    return;
+            }
+
+            InvalidateVisual();
+            e.Handled = true;
+        }
+
+        private OrreryItem HitTest(Point p)
+        {
+            OrreryItem best = null;
+            var bestD = double.MaxValue;
+            foreach (var it in Items)
+            {
+                if (!it.OnScreen || !it.Visible || it.Kind == OrreryKind.Barycentre) continue;
+                var r = Math.Max(it.ScreenRadius, it.IsStation ? 6 : 7);
+                var dx = it.Screen.X - p.X;
+                var dy = it.Screen.Y - p.Y;
+                var d = Math.Sqrt(dx * dx + dy * dy);
+                if (d > r + 3) continue;
+                var score = d - r + it.Cam.Z * 1e-6 + (it.IsStation ? -2 : 0);
+                if (score < bestD)
+                {
+                    bestD = score;
+                    best = it;
+                }
+            }
+
+            return best;
+        }
+
+        // ------------------------------------------------------------------ rendering
+
+        private static Vec3[] MakeStarfield()
+        {
+            var r = new Random(4242);
+            var list = new Vec3[1400];
+            for (var i = 0; i < list.Length; i++)
+            {
+                var u = r.NextDouble() * 2 - 1;
+                var a = r.NextDouble() * Math.PI * 2;
+                var s = Math.Sqrt(1 - u * u);
+                list[i] = new Vec3(s * Math.Cos(a), u, s * Math.Sin(a)) * (0.25 + 0.75 * Math.Pow(r.NextDouble(), 3));
+            }
+
+            return list;
+        }
+
+        private void EnsureBuffers()
+        {
+            // lighter while dragging / animating, full resolution once it settles
+            var busy = dragFrom.HasValue && dragged || timer.IsEnabled;
+            var scaling = Math.Min(1.25, (VisualRoot as TopLevel)?.RenderScaling ?? 1) * (busy ? 0.7 : 1);
+            renderScale = scaling;
+            var w = Math.Max(1, (int)(Bounds.Width * scaling));
+            var h = Math.Max(1, (int)(Bounds.Height * scaling));
+            if (bmp != null && w == bw && h == bh) return;
+            bmp?.Dispose();
+            bw = w;
+            bh = h;
+            bmp = new WriteableBitmap(new PixelSize(w, h), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+            px = new uint[w * h];
+            zb = new float[w * h];
+        }
+
+        public override void Render(DrawingContext ctx)
+        {
+            if (Bounds.Width < 2 || Bounds.Height < 2) return;
+            EnsureBuffers();
+            camRot = Mat3.RotX(pitch) * Mat3.RotY(yaw);
+            focal = bh / 2.0 / Math.Tan(fov / 2);
+            cx0 = bw / 2.0;
+            cy0 = bh / 2.0;
+
+            foreach (var it in Items)
+            {
+                it.Visible = it.Kind != OrreryKind.Barycentre && Filter(it);
+                it.Cam = ToCam(it.Pos);
+                it.OnScreen = it.Cam.Z > 0.5;
+                if (it.OnScreen)
+                {
+                    var s = Project(it.Cam);
+                    it.Screen = new Point(s.X / renderScale, s.Y / renderScale);
+                    it.ScreenRadius = focal * it.Radius / it.Cam.Z / renderScale;
+                    it.OnScreen = s.X > -200 && s.Y > -200 && s.X < bw + 200 && s.Y < bh + 200 || it.ScreenRadius > 50;
+                }
+            }
+
+            Background();
+            var bodies = Items.Where(i => i.Visible && i.IsBody && i.Cam.Z > i.Radius * 1.02).OrderByDescending(i => i.Cam.Z).ToList();
+            foreach (var b in bodies) Sphere(b);
+            foreach (var b in bodies.Where(b => b.Body.Rings.Any(r => !r.IsBelt))) Rings(b);
+            if (ShowOrbits)
+            {
+                foreach (var it in Items.Where(i => i.Visible && i.IsBody && i.Parent != null && i.Body.SemiMajorAxisAu > 0)) Orbit(it);
+            }
+
+            foreach (var b in bodies.Where(b => b.Kind == OrreryKind.Star)) Glow(b);
+
+            using (var fb = bmp.Lock())
+            {
+                for (var row = 0; row < bh; row++) Marshal.Copy((int[])(object)px, row * bw, fb.Address + row * fb.RowBytes, bw);
+            }
+
+            ctx.DrawImage(bmp, new Rect(0, 0, bw, bh), new Rect(0, 0, Bounds.Width, Bounds.Height));
+            Overlay(ctx);
+        }
+
+        private void Background()
+        {
+            for (var y = 0; y < bh; y++)
+            {
+                var t = y / (double)bh;
+                var c = 0xFF000000u | ((uint)(5 + 6 * t) << 16) | ((uint)(7 + 5 * t) << 8) | (uint)(14 + 8 * t);
+                var row = y * bw;
+                for (var x = 0; x < bw; x++) px[row + x] = c;
+            }
+
+            Array.Fill(zb, float.MaxValue);
+            foreach (var s in starfield)
+            {
+                var v = camRot.Apply(s.Norm());
+                if (v.Z <= 0.05) continue;
+                var sx = (int)(cx0 + focal * v.X / v.Z);
+                var sy = (int)(cy0 - focal * v.Y / v.Z);
+                if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
+                var b = (uint)(60 + 195 * s.Length);
+                px[sy * bw + sx] = 0xFF000000u | (b << 16) | (b << 8) | Math.Min(255u, b + 20);
+            }
+
+        }
+
+        private static uint Blend(uint dst, double r, double g, double b, double a)
+        {
+            var dr = (dst >> 16) & 255;
+            var dg = (dst >> 8) & 255;
+            var db = dst & 255;
+            uint Q(double v) => (uint)(v <= 0 ? 0 : v >= 255 ? 255 : v);
+            return 0xFF000000u | (Q(dr + (r * 255 - dr) * a) << 16) | (Q(dg + (g * 255 - dg) * a) << 8) | Q(db + (b * 255 - db) * a);
+        }
+
+        private static uint Add(uint dst, double r, double g, double b)
+        {
+            uint Q(double v) => (uint)(v <= 0 ? 0 : v >= 255 ? 255 : v);
+            return 0xFF000000u | (Q(((dst >> 16) & 255) + r * 255) << 16) | (Q(((dst >> 8) & 255) + g * 255) << 8) | Q((dst & 255) + b * 255);
+        }
+
+        /// <summary>The light for a body: its nearest star ancestor, else the main star.</summary>
+        private OrreryItem LightFor(OrreryItem it)
+        {
+            for (var p = it.Parent; p != null; p = p.Parent)
+            {
+                if (p.Kind == OrreryKind.Star) return p;
+                if (p.Kind == OrreryKind.Barycentre)
+                {
+                    var star = p.Children.FirstOrDefault(c => c.Kind == OrreryKind.Star);
+                    if (star != null) return star;
+                }
+            }
+
+            return Items.FirstOrDefault(i => i.Body?.MainStar == true) ?? Items.FirstOrDefault(i => i.Kind == OrreryKind.Star);
+        }
+
+        private void Sphere(OrreryItem it)
+        {
+            var c = it.Cam;
+            var R = it.Radius;
+            var sc = Project(c);
+            var sr = focal * R / Math.Sqrt(Math.Max(1e-6, c.Z * c.Z - R * R)) + 1;
+            if (sr < 0.6)
+            {
+                Dot(sc, it);
+                return;
+            }
+
+            int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
+            int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
+            if (x0 > x1 || y0 > y1) return;
+            var tex = BodyTextures.For(it.Body);
+            // camera → body: undo the y flip, the camera rotation, then the body's tilt and spin
+            var toBody = BodyFrame(it.Body).T * camRot.T * FlipY;
+            var star = it.Kind == OrreryKind.Star;
+            var st = it.Body.SubType ?? "";
+            var blackHole = star && st.IndexOf("Black Hole", StringComparison.OrdinalIgnoreCase) >= 0;
+            var lightItem = star ? null : LightFor(it);
+            var L = lightItem != null ? (lightItem.Cam - c).Norm() : new Vec3(-0.4, -0.5, -0.75).Norm();
+            var atmo = BodyTextures.AtmosphereColor(it.Body);
+            var cc = c.Dot(c) - R * R;
+            System.Threading.Tasks.Parallel.For(y0, y1 + 1, y =>
+            {
+                var dy = (y + 0.5 - cy0) / focal;
+                for (var x = x0; x <= x1; x++)
+                {
+                    var dx = (x + 0.5 - cx0) / focal;
+                    var dd = dx * dx + dy * dy + 1;
+                    var dc = dx * c.X + dy * c.Y + c.Z;
+                    var disc = dc * dc - dd * cc;
+                    if (disc < 0) continue;
+                    var t = (dc - Math.Sqrt(disc)) / dd;
+                    var z = (float)t;
+                    var i = y * bw + x;
+                    if (z >= zb[i]) continue;
+                    var hit = new Vec3(dx * t, dy * t, t);
+                    var n = (hit - c) * (1 / R);
+                    // soft edge
+                    var edge = Math.Min(1, Math.Sqrt(disc) / dd * focal / R * 0.5);
+                    var mu = -(n.Dot(hit)) / hit.Length;
+                    if (blackHole)
+                    {
+                        zb[i] = z;
+                        px[i] = 0xFF000000u;
+                        continue;
+                    }
+
+                    var nb = toBody.Apply(n);
+                    var lon = Math.Atan2(nb.Z, nb.X);
+                    var lat = Math.Asin(Math.Max(-1, Math.Min(1, nb.Y)));
+                    var texel = tex.Sample(lon / (2 * Math.PI) + 0.5, 0.5 - lat / Math.PI);
+                    var r = ((texel >> 16) & 255) / 255.0;
+                    var g = ((texel >> 8) & 255) / 255.0;
+                    var b = (texel & 255) / 255.0;
+                    double shade;
+                    if (star) shade = 0.62 + 0.5 * Math.Pow(Math.Max(0, mu), 0.5);
+                    else
+                    {
+                        var diff = Math.Max(0, n.Dot(L));
+                        shade = 0.13 + 0.87 * Math.Pow(diff, 0.85);
+                    }
+
+                    r *= shade;
+                    g *= shade;
+                    b *= shade;
+                    if (atmo.HasValue)
+                    {
+                        var rim = Math.Pow(1 - Math.Max(0, mu), 3) * (0.25 + 0.75 * Math.Max(0, n.Dot(L) + 0.35));
+                        r += atmo.Value.r * rim * 0.9;
+                        g += atmo.Value.g * rim * 0.9;
+                        b += atmo.Value.b * rim * 0.9;
+                    }
+
+                    zb[i] = z;
+                    px[i] = edge >= 1 ? Blend(0, r, g, b, 1) : Blend(px[i], r, g, b, edge);
+                }
+            });
+        }
+
+        private static readonly Mat3 FlipY = new Mat3 { A = 1, E = -1, I = 1 };
+
+        /// <summary>Bodies too small to draw: a dot in their colour.</summary>
+        private void Dot(Point sc, OrreryItem it)
+        {
+            var x = (int)sc.X;
+            var y = (int)sc.Y;
+            if (x < 0 || y < 0 || x >= bw || y >= bh) return;
+            var col = SystemTree.BodyColor(it.Body);
+            var i = y * bw + x;
+            if (it.Cam.Z >= zb[i]) return;
+            px[i] = 0xFF000000u | ((uint)col.R << 16) | ((uint)col.G << 8) | col.B;
+        }
+
+        private void Rings(OrreryItem it)
+        {
+            var c = it.Cam;
+            var R = it.Radius;
+            var axis = (FlipY * camRot * BodyFrame(it.Body)).Apply(new Vec3(0, 1, 0)).Norm();
+            var rings = it.Body.Rings.Where(r => !r.IsBelt).ToList();
+            var inner = R * 1.25;
+            var outer = R * (rings.Count > 1 ? 1.7 : 1.55);
+            var sc = Project(c);
+            var sr = focal * outer / Math.Max(0.5, c.Z - outer) + 2;
+            int x0 = Math.Max(0, (int)(sc.X - sr)), x1 = Math.Min(bw - 1, (int)(sc.X + sr) + 1);
+            int y0 = Math.Max(0, (int)(sc.Y - sr)), y1 = Math.Min(bh - 1, (int)(sc.Y + sr) + 1);
+            if (c.Z - outer < 0.5) return;
+            var nc = axis.Dot(c);
+            var seed = (int)(BodyTextures.StableHash(it.Name) % 1000);
+            var lightItem = LightFor(it);
+            var L = lightItem != null ? (lightItem.Cam - c).Norm() : new Vec3(0, 0, -1);
+            var lit = 0.35 + 0.65 * Math.Abs(axis.Dot(L));
+            System.Threading.Tasks.Parallel.For(y0, y1 + 1, y =>
+            {
+                var dy = (y + 0.5 - cy0) / focal;
+                for (var x = x0; x <= x1; x++)
+                {
+                    var dx = (x + 0.5 - cx0) / focal;
+                    var dn = axis.X * dx + axis.Y * dy + axis.Z;
+                    if (Math.Abs(dn) < 1e-9) continue;
+                    var t = nc / dn;
+                    if (t <= 0) continue;
+                    var hit = new Vec3(dx * t, dy * t, t);
+                    var rr = (hit - c).Length;
+                    if (rr < inner || rr > outer) continue;
+                    var i = y * bw + x;
+                    if (t >= zb[i]) continue;
+                    var f = (rr - inner) / (outer - inner);
+                    var band = rings.Count > 1 ? Math.Min(rings.Count - 1, (int)(f * rings.Count)) : 0;
+                    var (cr, cg, cb) = BodyTextures.RingColor(rings[band].Type);
+                    var stripes = 0.65 + 0.35 * Math.Sin(f * 90 + seed) * Math.Sin(f * 23 + seed * 0.3);
+                    var gap = rings.Count > 1 && Math.Abs(f * rings.Count - Math.Round(f * rings.Count)) < 0.03 && f > 0.05 && f < 0.95 ? 0.15 : 1;
+                    var a = 0.75 * stripes * gap * (f < 0.06 ? f / 0.06 : f > 0.94 ? (1 - f) / 0.06 : 1);
+                    px[i] = Blend(px[i], cr / 255.0 * lit, cg / 255.0 * lit, cb / 255.0 * lit, a);
+                }
+            });
+        }
+
+        private void Orbit(OrreryItem it)
+        {
+            var parent = it.Parent;
+            if (parent == null) return;
+            var sel = it == Selected || it == Focused || it == hover;
+            var col = it.Kind == OrreryKind.Star ? (1.0, 0.85, 0.5) : it.Kind == OrreryKind.Moon ? (0.55, 0.65, 0.8) : (0.5, 0.75, 1.0);
+            var alpha = sel ? 0.85 : it.Kind == OrreryKind.Moon ? 0.25 : 0.4;
+            const int n = 120;
+            Vec3? prev = null;
+            for (var k = 0; k <= n; k++)
+            {
+                var m = k * 2 * Math.PI / n;
+                var world = parent.Pos + Compress(Kepler(it.Body, m), Clearance(parent));
+                // leave a gap where the body itself sits
+                if ((world - it.Pos).Length < it.Radius * 1.6)
+                {
+                    prev = null;
+                    continue;
+                }
+
+                var cam = ToCam(world);
+                if (prev.HasValue) Line(prev.Value, cam, col, alpha);
+                prev = cam;
+            }
+        }
+
+        private void Line(Vec3 a, Vec3 b, (double r, double g, double b) col, double alpha)
+        {
+            if (a.Z < 0.5 || b.Z < 0.5) return;
+            var pa = Project(a);
+            var pb = Project(b);
+            var dx = pb.X - pa.X;
+            var dy = pb.Y - pa.Y;
+            var steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)));
+            if (steps > 4000 || steps <= 0) return;
+            for (var s = 0; s <= steps; s++)
+            {
+                var t = s / (double)steps;
+                var x = (int)(pa.X + dx * t);
+                var y = (int)(pa.Y + dy * t);
+                if (x < 0 || y < 0 || x >= bw || y >= bh) continue;
+                var z = a.Z + (b.Z - a.Z) * t;
+                var i = y * bw + x;
+                if (z >= zb[i]) continue;
+                px[i] = Blend(px[i], col.r, col.g, col.b, alpha);
+            }
+        }
+
+        private void Glow(OrreryItem it)
+        {
+            var c = it.Cam;
+            var sc = Project(c);
+            var sr = focal * it.Radius / c.Z;
+            var st = it.Body.SubType ?? "";
+            var col = SystemTree.BodyColor(it.Body);
+            double r = col.R / 255.0, g = col.G / 255.0, b = col.B / 255.0;
+            var blackHole = st.IndexOf("Black Hole", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (blackHole)
+            {
+                r = 1;
+                g = 0.6;
+                b = 0.3;
+            }
+
+            var reach = Math.Min(Math.Max(sr * 3.2, 14), 520);
+            int x0 = Math.Max(0, (int)(sc.X - reach)), x1 = Math.Min(bw - 1, (int)(sc.X + reach));
+            int y0 = Math.Max(0, (int)(sc.Y - reach)), y1 = Math.Min(bh - 1, (int)(sc.Y + reach));
+            var strength = st.StartsWith("Neutron") || st.StartsWith("White Dwarf") ? 0.9 : 0.55;
+            System.Threading.Tasks.Parallel.For(y0, y1 + 1, y =>
+            {
+                for (var x = x0; x <= x1; x++)
+                {
+                    var ddx = x + 0.5 - sc.X;
+                    var ddy = y + 0.5 - sc.Y;
+                    var d = Math.Sqrt(ddx * ddx + ddy * ddy);
+                    if (d < sr * 0.98 || d > reach) continue;
+                    var i = y * bw + x;
+                    if (zb[i] < c.Z - it.Radius) continue;
+                    var k = (d - sr) / Math.Max(4, reach - sr);
+                    double a;
+                    if (blackHole) a = Math.Exp(-Math.Abs(d - sr * 1.6) / Math.Max(1.5, sr * 0.25)) * 0.9;
+                    else a = Math.Pow(Math.Max(0, 1 - k), 2.4) * strength;
+                    if (a < 0.004) continue;
+                    px[i] = Add(px[i], r * a, g * a, b * a);
+                }
+            });
+        }
+
+        // ------------------------------------------------------------------ vector overlay (stations, labels, selection)
+
+        private static IBrush StationBrush(OrreryItem it) => it.Kind == OrreryKind.Carrier ? Look.Purple : it.Kind == OrreryKind.Settlement ? Look.Warn : Look.Info;
+
+        private bool Occluded(OrreryItem it)
+        {
+            var x = (int)(it.Screen.X * renderScale);
+            var y = (int)(it.Screen.Y * renderScale);
+            if (x < 0 || y < 0 || x >= bw || y >= bh) return false;
+            return zb[y * bw + x] < it.Cam.Z - 0.3;
+        }
+
+        private void Overlay(DrawingContext ctx)
+        {
+            labelRects.Clear();
+            var outline = new Pen(new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), 1);
+
+            // stations and settlements
+            foreach (var s in Items.Where(i => i.IsStation && i.Visible && i.OnScreen).OrderByDescending(i => i.Cam.Z))
+            {
+                if (Occluded(s)) continue;
+                var p = s.Screen;
+                var brush = StationBrush(s);
+                if (s.Kind == OrreryKind.Settlement)
+                {
+                    var g = new StreamGeometry();
+                    using (var gc = g.Open())
+                    {
+                        gc.BeginFigure(new Point(p.X, p.Y + 1), true);
+                        gc.LineTo(new Point(p.X - 3.5, p.Y - 5));
+                        gc.LineTo(new Point(p.X + 3.5, p.Y - 5));
+                        gc.EndFigure(true);
+                    }
+
+                    ctx.DrawGeometry(brush, outline, g);
+                }
+                else if (s.Kind == OrreryKind.Carrier) ctx.DrawRectangle(brush, outline, new Rect(p.X - 3, p.Y - 3, 6, 6));
+                else
+                {
+                    var g = new StreamGeometry();
+                    using (var gc = g.Open())
+                    {
+                        gc.BeginFigure(new Point(p.X, p.Y - 4.5), true);
+                        gc.LineTo(new Point(p.X + 4.5, p.Y));
+                        gc.LineTo(new Point(p.X, p.Y + 4.5));
+                        gc.LineTo(new Point(p.X - 4.5, p.Y));
+                        gc.EndFigure(true);
+                    }
+
+                    ctx.DrawGeometry(brush, outline, g);
+                }
+            }
+
+            // selection / hover / focus rings
+            void Ring(OrreryItem it, IBrush b, double thick)
+            {
+                if (it == null || !it.OnScreen) return;
+                var r = Math.Max(it.ScreenRadius + 5, it.IsStation ? 8 : 9);
+                ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
+            }
+
+            Ring(hover, new SolidColorBrush(Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF)), 1.2);
+            Ring(Selected, Brushes.White, 2);
+
+            // labels: selected and hovered first, then by size
+            var candidates = new List<OrreryItem>();
+            if (Selected != null) candidates.Add(Selected);
+            if (hover != null && hover != Selected) candidates.Add(hover);
+            if (LabelMode > 0)
+            {
+                candidates.AddRange(Items.Where(i => i.Visible && i.OnScreen && i != Selected && i != hover && i.Kind != OrreryKind.Barycentre && (!i.IsStation || LabelMode == 2))
+                                         .Where(i => LabelMode == 2 || i.Kind == OrreryKind.Star || i.Kind == OrreryKind.Planet || i.ScreenRadius > 9)
+                                         .OrderBy(i => i.Kind == OrreryKind.Star ? 0 : 1).ThenByDescending(i => i.ScreenRadius));
+            }
+
+            foreach (var it in candidates)
+            {
+                if (!it.OnScreen || (it.IsStation && Occluded(it) && it != Selected)) continue;
+                var name = SystemLayoutParser.ShortName(it.Name, Layout?.Name);
+                if (string.IsNullOrEmpty(name)) name = it.Name;
+                var ls = it.DistanceLs;
+                var sub = ls.HasValue ? (ls.Value < 0.5 ? "arrival star" : $"{ls.Value:N0} Ls") : "";
+                var at = new Point(it.Screen.X + Math.Max(it.ScreenRadius, 4) * 0.75 + 6, it.Screen.Y - Math.Max(it.ScreenRadius, 4) * 0.75 - 14);
+                var brush = it == Selected ? Brushes.White : it.IsStation ? StationBrush(it) : new SolidColorBrush(Color.FromArgb(0xE8, 0xE6, 0xEC, 0xF5));
+                var t1 = Charts.Text(name, it == Selected ? 13 : 11.5, brush, FontWeight.SemiBold);
+                var t2 = Charts.Text(sub, 10.5, new SolidColorBrush(Color.FromArgb(0xC0, 0xB8, 0xC4, 0xD8)));
+                var rect = new Rect(at.X - 3, at.Y - 2, Math.Max(t1.Width, t2.Width) + 8, t1.Height + t2.Height + 4);
+                var forced = it == Selected || it == hover;
+                if (!forced && labelRects.Any(r => r.Intersects(rect))) continue;
+                labelRects.Add(rect);
+                if (forced) ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(0xA8, 0x05, 0x06, 0x0B)), null, new RoundedRect(rect, 6));
+                else
+                {
+                    ctx.DrawText(Charts.Text(name, 11.5, new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), FontWeight.SemiBold), new Point(at.X + 1, at.Y + 1));
+                }
+
+                ctx.DrawText(t1, at);
+                if (sub.Length > 0) ctx.DrawText(t2, new Point(at.X, at.Y + t1.Height));
+            }
+
+            // time + help
+            var light = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF));
+            var when = Charts.Text($"{SimTime.ToLocalTime():d MMM yyyy HH:mm}" + (DaysPerSecond != 0 ? $"   ·   ×{Speed(DaysPerSecond)}" : ""), 11, light);
+            ctx.DrawText(when, new Point(14, Bounds.Height - 24));
+            var help = Charts.Text("drag: rotate   ·   right drag: pan   ·   wheel: zoom   ·   double click: focus   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
+            ctx.DrawText(help, new Point(Bounds.Width - help.Width - 14, Bounds.Height - 24));
+        }
+
+        public static string Speed(double dps) => Math.Abs(dps) < 1 ? $"{dps * 24:0.#} h/s" : $"{dps:0.#} days/s";
+    }
+}

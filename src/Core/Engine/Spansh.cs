@@ -104,6 +104,7 @@ namespace EDEngineer.Outfitting.Engine
         public string Name { get; set; }
         public double[] Coords { get; set; }
         public double Distance { get; set; }
+        public string ThargoidState { get; set; }
         public long Population { get; set; }
         public string Allegiance { get; set; }
         public string Government { get; set; }
@@ -315,6 +316,26 @@ namespace EDEngineer.Outfitting.Engine
                 var rows = json["results"] as JArray;
                 if (rows == null || rows.Count == 0) break;
                 result.AddRange(ParseSystems(rows));
+                if (rows.Count < 100) break;
+            }
+
+            return result;
+        }
+
+        /// <summary>Systems in a Thargoid war state around a point (Spansh "thargoid_war_state" filter).</summary>
+        public static async Task<List<NearSystem>> SearchThargoidSystemsAsync(double[] coords, double radius, int maxSystems, CancellationToken token)
+        {
+            var extra = new JObject { ["thargoid_war_state"] = new JObject { ["value"] = new JArray(ThargoidWar.SpanshValues().ToArray()) } };
+            var result = new List<NearSystem>();
+            for (var page = 0; result.Count < maxSystems; page++)
+            {
+                var json = await Post("/systems/search", SearchBody(null, coords, radius, page, 100, extra), token).ConfigureAwait(false);
+                var rows = json["results"] as JArray;
+                if (rows == null || rows.Count == 0) break;
+                var list = ParseSystems(rows);
+                var states = rows.OfType<JObject>().Where(r => r["id64"] != null).GroupBy(r => LongOf(r["id64"])).ToDictionary(g => g.Key, g => Str(g.First()["thargoid_war_state"]));
+                foreach (var s in list) s.ThargoidState = states.TryGetValue(s.Id64, out var st) ? st : null;
+                result.AddRange(list);
                 if (rows.Count < 100) break;
             }
 

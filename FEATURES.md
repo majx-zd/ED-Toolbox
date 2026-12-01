@@ -72,6 +72,8 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - Click a system for info, points of interest, Powerplay and stations
 - **Powerplay layer:** who controls which systems, coloured per power, with a filter for one power or "my power"
 - Copy system names for the in-game galaxy map
+- Titans layer (the eight Thargoid Titans) and Thargoid war layer (war states from your journals and Spansh)
+- 3D system map in its own window: orrery with drawn planet and star textures, rings, stations, settlements, distances from the arrival star, filters and a location list
 
 ## Codex
 - Your Codex entries, with filters: all, logged by me, not logged yet, new

@@ -362,8 +362,29 @@ namespace EDToolbox
                 if (scale > 2.2) TryLabel(ctx, m.Name, new Point(p.X + square / 2 + 3, p.Y - 7), 10.5, m.Brush ?? Look.Purple);
             }
 
+            // Thargoid war states: hexagons under the named markers
+            var hex = Math.Max(3.5, Math.Min(9, scale * 6));
+            foreach (var m in visible.Where(m => m.Kind == "Thargoid"))
+            {
+                var p = ToScreen(m.X, m.Z);
+                if (!OnScreen(p)) continue;
+                var b = m.Brush as ISolidColorBrush;
+                var fill = b != null ? new SolidColorBrush(Color.FromArgb(0xD0, b.Color.R, b.Color.G, b.Color.B)) : (IBrush)Look.Good;
+                ctx.DrawGeometry(fill, new Pen(new SolidColorBrush(Color.FromArgb(0x90, 0, 0, 0)), 0.8), Polygon(p, hex * 0.62, 6, Math.PI / 6));
+                if (scale > 2.2) TryLabel(ctx, m.Name, new Point(p.X + hex / 2 + 3, p.Y - 7), 10.5, m.Brush ?? Look.Good);
+            }
+
+            // Titans: an eight-finned mark, labelled
+            foreach (var m in visible.Where(m => m.Kind == "Titan"))
+            {
+                var p = ToScreen(m.X, m.Z);
+                if (!OnScreen(p)) continue;
+                DrawTitan(ctx, p, m.Brush ?? TitanBrush, 7.5);
+                TryLabel(ctx, m.Detail?.Split('·')[0].Trim() ?? m.Name, new Point(p.X + 11, p.Y - 7), 11.5, m.Brush ?? TitanBrush);
+            }
+
             // named markers
-            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power"))
+            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power" && m.Kind != "Thargoid" && m.Kind != "Titan"))
             {
                 var p = ToScreen(m.X, m.Z);
                 if (!OnScreen(p)) continue;
@@ -447,6 +468,55 @@ namespace EDToolbox
                 var t = Charts.Text(text, 11, light);
                 ctx.DrawText(t, new Point(w - t.Width - 16, h - 28));
             }
+        }
+
+        public static readonly SolidColorBrush TitanBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xE0, 0x8A));
+
+        private static StreamGeometry Polygon(Point c, double r, int n, double phase)
+        {
+            var g = new StreamGeometry();
+            using (var gc = g.Open())
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    var a = phase + i * 2 * Math.PI / n;
+                    var pt = new Point(c.X + r * Math.Cos(a), c.Y + r * Math.Sin(a));
+                    if (i == 0) gc.BeginFigure(pt, true);
+                    else gc.LineTo(pt);
+                }
+
+                gc.EndFigure(true);
+            }
+
+            return g;
+        }
+
+        /// <summary>Small Titan glyph for lists.</summary>
+        public class TitanIconControl : Control
+        {
+            public override void Render(DrawingContext ctx) => DrawTitan(ctx, new Point(Bounds.Width / 2, Bounds.Height / 2), TitanBrush, Math.Min(Bounds.Width, Bounds.Height) / 2);
+        }
+
+        /// <summary>A Titan: a dark core with eight fins (they had eight heat vents), in Thargoid green.</summary>
+        public static void DrawTitan(DrawingContext ctx, Point p, IBrush brush, double r)
+        {
+            var g = new StreamGeometry();
+            using (var gc = g.Open())
+            {
+                for (var i = 0; i < 16; i++)
+                {
+                    var a = -Math.PI / 2 + i * Math.PI / 8;
+                    var rr = i % 2 == 0 ? r : r * 0.48;
+                    var pt = new Point(p.X + rr * Math.Cos(a), p.Y + rr * Math.Sin(a));
+                    if (i == 0) gc.BeginFigure(pt, true);
+                    else gc.LineTo(pt);
+                }
+
+                gc.EndFigure(true);
+            }
+
+            ctx.DrawGeometry(brush, new Pen(new SolidColorBrush(Color.FromArgb(0xB0, 0, 0, 0)), 1), g);
+            ctx.DrawEllipse(new SolidColorBrush(Color.FromRgb(0x0B, 0x14, 0x10)), null, p, r * 0.3, r * 0.3);
         }
 
         private static IEnumerable<GalaxyMarker> visited(List<GalaxyMarker> all) => all.Where(m => m.Kind == "Visited");
