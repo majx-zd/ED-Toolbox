@@ -10,6 +10,7 @@ All notable changes to ED Toolbox 2. Newest first.
   - Orbits use the real orbital elements from Spansh or your journal (Scan / ScanBaryCentre), moved to the current time; distances are compressed so everything fits.
   - Filters: stars, planets, moons, stations, settlements, carriers; landable, bio, geo, rings, valuable, terraformable. A list of every location sorted by distance, and details of the selected one.
   - Opened for your own system, it follows your jumps.
+  - Stations and carriers are small 3D models when you zoom in (Coriolis, Orbis, Ocellus, outpost, asteroid base, megaship, construction depot, fleet / squadron carrier), with their type, name and distance above them. Stations and carriers Spansh gives no distance for say "distance not known".
 - **New: Titans layer** on the Galaxy map: the eight Thargoid Titans, where they arrived and when they were destroyed.
 - **New: Thargoid war layer** on the Galaxy map: systems in Alert / Invasion / Controlled / Titan / Recovery, from your journals and from Spansh ("Load war states here").
 - **Colonisation → System planner, rebuilt like Raven Colonial**:
