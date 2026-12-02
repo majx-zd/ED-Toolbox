@@ -53,6 +53,10 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
   - FSS % from Spansh and your own scan %
 - **Nearby:** systems around you with filters (bio, valuables, traders, brokers, Interstellar Factors, Powerplay…)
 - **Places, Guardian sites and landmarks**
+- **Road to Riches:** Spansh plans a route through nearby systems with terraformables, water, ammonia and earth-like worlds
+  - Settings: jump range (from your ship), radius, max systems, min body value, max distance to arrival, mapping value, loop, avoid Thargoids
+  - Next stop with its bodies; copy the next system (or auto-copy when a system is done)
+  - Progress follows your FSS / DSS scans in the journal and is kept between runs
 - **System detail windows:** geo and bio signals with values, valuable bodies, ring hotspots, stars, and stations with their services
 
 ## Surface

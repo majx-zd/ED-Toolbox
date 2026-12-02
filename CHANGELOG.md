@@ -2,6 +2,9 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
+## Unreleased
+- **New: Road to Riches** (Exploration → Road to Riches): a Spansh route through nearby high-value bodies (terraformables, water, ammonia and earth-like worlds) with jump range, radius, max systems, min value, max distance to arrival, mapping, loop and avoid-Thargoids settings. Shows the next stop and its bodies, copies the next system (auto-copy when a system is done) and ticks bodies off from your scans and DSS mapping.
+
 ## 2.2.42
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.

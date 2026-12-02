@@ -17,7 +17,8 @@ namespace EDToolbox
             ("system", "This system", () => new SystemPage()),
             ("survey", "Route survey", () => new SurveyPage()),
             ("nearby", "Nearby", () => new NearbyPage()),
-            ("places", "Places", () => new PlacesPage())
+            ("places", "Places", () => new PlacesPage()),
+            ("riches", "Road to Riches", () => new RichesPage())
         });
     }
 
