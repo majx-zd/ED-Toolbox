@@ -19,7 +19,7 @@ namespace EDToolbox
     /// </summary>
     public class SystemMapWindow : Window
     {
-        private static readonly string[] KindFilters = { "Stars", "Planets", "Moons", "Stations", "Settlements", "Carriers" };
+        private static readonly string[] KindFilters = { "Ships", "Stars", "Planets", "Moons", "Stations", "Settlements", "Carriers" };
         private static readonly string[] BodyFilters = { "Landable", "Bio", "Geo", "Rings", "Valuable", "Terraformable" };
 
         private readonly Orrery orrery = new Orrery();
@@ -35,8 +35,19 @@ namespace EDToolbox
         private long shownAddress;
         private CancellationTokenSource cts;
         private string source = "";
+        private string focusCommander;
+        private string shipsSig = "";
 
         public static void Open(long id64, string name) => new SystemMapWindow(id64, name, false).Show();
+
+        /// <summary>Opens the system a friend (or you) is in and flies to their ship.</summary>
+        public static void OpenFor(ShipPosition p)
+        {
+            if (p == null || string.IsNullOrEmpty(p.System)) return;
+            var w = new SystemMapWindow(p.Address, p.System, false) { focusCommander = p.IsMe ? null : p.Commander };
+            if (p.IsMe) w.focusCommander = "\u0001me";
+            w.Show();
+        }
 
         /// <summary>The system you are in; follows your jumps while open.</summary>
         public static void OpenCurrent()
@@ -70,6 +81,12 @@ namespace EDToolbox
             title.FontSize = 28;
             var head = Dock(Hz(8,
                     Btn("Whole system", orrery.FitAll, BtnKind.Soft, "Show everything (Home)"),
+                    Btn("◎ My ship", () =>
+                    {
+                        var me = orrery.Items.FirstOrDefault(i => i.Ship != null && i.Ship.IsMe);
+                        if (me != null) orrery.FocusOn(me);
+                        else status.Text = "You're not in this system.";
+                    }, BtnKind.Ghost, "Fly to your ship (when you're in this system)"),
                     Btn("⧉ Copy name", () => Copy(this, orrery.Layout?.Name ?? name), BtnKind.Ghost),
                     Btn("Tree ⧉", () =>
                     {
@@ -154,6 +171,58 @@ namespace EDToolbox
             }
 
             Closed += (s, e) => cts?.Cancel();
+            Action ships = () => Ui(UpdateShips);
+            Friends.Instance.Changed += ships;
+            LiveJournal.Instance.StatusChanged += ships;
+            LiveJournal.Instance.Changed += ships;
+            Closed += (s, e) =>
+            {
+                Friends.Instance.Changed -= ships;
+                LiveJournal.Instance.StatusChanged -= ships;
+                LiveJournal.Instance.Changed -= ships;
+            };
+        }
+
+        private DateTime lastShips;
+
+        /// <summary>Your ship and friends' ships that are in the shown system.</summary>
+        private void UpdateShips()
+        {
+            if (orrery.Layout == null) return;
+            if (DateTime.UtcNow - lastShips < TimeSpan.FromMilliseconds(400)) return;
+            lastShips = DateTime.UtcNow;
+            var name = orrery.Layout.Name;
+            var id = orrery.Layout.Id64;
+            bool Here(ShipPosition p) => p != null && (id != 0 && p.Address == id || string.Equals(p.System, name, StringComparison.OrdinalIgnoreCase));
+            var list = new List<ShipPosition>();
+            try
+            {
+                var me = Friends.Instance.Me();
+                if (Here(me)) list.Add(me);
+                list.AddRange(Friends.Instance.Positions().Where(Here));
+            }
+            catch
+            {
+                // journal not read yet
+            }
+
+            orrery.SetShips(list);
+            var sig = string.Join("|", list.Select(p => p.Commander + ":" + p.Where + ":" + p.Source));
+            if (sig != shipsSig)
+            {
+                shipsSig = sig;
+                BuildList();
+            }
+
+            if (focusCommander != null)
+            {
+                var it = orrery.Items.FirstOrDefault(i => i.Ship != null && (focusCommander == "\u0001me" ? i.Ship.IsMe : string.Equals(i.Ship.Commander, focusCommander, StringComparison.OrdinalIgnoreCase)));
+                if (it != null)
+                {
+                    focusCommander = null;
+                    orrery.FocusOn(it);
+                }
+            }
         }
 
         private static Control Gap() => new Border { Width = 1, Height = 22, Background = Look.Line, Margin = new Thickness(4, 0, 10, 6) };
@@ -161,7 +230,8 @@ namespace EDToolbox
         private static string KindTip(string f) =>
             f == "Stations" ? "Orbital stations, outposts, asteroid bases and megaships" :
             f == "Settlements" ? "Planetary ports and Odyssey settlements (on the surface)" :
-            f == "Carriers" ? "Fleet carriers" : "Show " + f.ToLowerInvariant();
+            f == "Carriers" ? "Fleet carriers" :
+            f == "Ships" ? "Your ship and friends' ships in this system (Galaxy map → Friends)" : "Show " + f.ToLowerInvariant();
 
         private static string BodyTip(string f) =>
             f == "Bio" ? "Only bodies with biological signals" :
@@ -216,6 +286,7 @@ namespace EDToolbox
                 case OrreryKind.Station: return on.Contains("Stations");
                 case OrreryKind.Settlement: return on.Contains("Settlements");
                 case OrreryKind.Carrier: return on.Contains("Carriers");
+                case OrreryKind.Ship: return on.Contains("Ships");
                 default: return true;
             }
         }
@@ -305,6 +376,9 @@ namespace EDToolbox
             title.Text = layout.Name;
             Title = "ED Toolbox · System map · " + layout.Name;
             orrery.SetLayout(layout);
+            lastShips = DateTime.MinValue;
+            shipsSig = "";
+            UpdateShips();
             var stars = layout.Bodies.Count(b => b.IsStar);
             var stations = layout.AllStations.Count(s => !s.IsSettlement && !s.IsCarrier);
             status.Text = $"{stars} star{(stars == 1 ? "" : "s")} · {layout.Bodies.Count - stars} planets and moons · {stations} stations · {layout.Settlements} settlements · {layout.AllStations.Count(s => s.IsCarrier)} carriers   ·   from {source}" +
@@ -318,6 +392,7 @@ namespace EDToolbox
         private static IBrush KindBrush(OrreryItem it)
         {
             if (it.IsBody) return new SolidColorBrush(SystemTree.BodyColor(it.Body));
+            if (it.Kind == OrreryKind.Ship) return it.Ship.IsMe ? Orrery.MeBrush : Orrery.FriendBrush;
             return it.Kind == OrreryKind.Carrier ? Look.Purple : it.Kind == OrreryKind.Settlement ? Look.Warn : Look.Info;
         }
 
@@ -329,6 +404,8 @@ namespace EDToolbox
                 case OrreryKind.Planet:
                 case OrreryKind.Moon:
                     return (it.Kind == OrreryKind.Moon ? "Moon · " : "") + (it.Body.SubType ?? "Planet") + (it.Body.Landable ? " · landable" : "");
+                case OrreryKind.Ship:
+                    return Orrery.ShipKindLine(it.Ship) + " · " + it.Ship.Where;
                 default:
                     var st = it.Station;
                     return (st.Type ?? "Station") + (string.IsNullOrEmpty(st.Pads) ? "" : " · " + st.Pads + " pad");
@@ -342,7 +419,7 @@ namespace EDToolbox
             var text = search.Text?.Trim() ?? "";
             var items = orrery.Items.Where(i => i.Kind != OrreryKind.Barycentre && Passes(i))
                               .Where(i => text.Length == 0 || i.Name.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 || (i.Station?.Type ?? i.Body?.SubType ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0)
-                              .OrderBy(i => i.DistanceLs ?? double.MaxValue).ThenBy(i => i.IsStation ? 1 : 0).ThenBy(i => i.Name).ToList();
+                              .OrderBy(i => i.Kind == OrreryKind.Ship ? 0 : 1).ThenBy(i => i.DistanceLs ?? double.MaxValue).ThenBy(i => i.IsStation ? 1 : 0).ThenBy(i => i.Name).ToList();
             listHeader.Text = $"{items.Count} shown";
             foreach (var it in items)
             {
@@ -355,7 +432,7 @@ namespace EDToolbox
                     Margin = new Thickness(it.Kind == OrreryKind.Moon || it.IsStation && it.Kind != OrreryKind.Carrier ? 12 : 0, 0, 0, 0)
                 };
                 var ls = it.DistanceLs;
-                var right = Kit.Dim(ls.HasValue ? (ls.Value < 0.5 ? "arrival" : $"{ls.Value:N0} Ls") : "", 11.5);
+                var right = Kit.Dim(it.Ship != null ? (it.Ship.IsMe ? "you" : it.Ship.Age) : ls.HasValue ? (ls.Value < 0.5 ? "arrival" : $"{ls.Value:N0} Ls") : "", 11.5);
                 right.VerticalAlignment = VerticalAlignment.Center;
                 var badges = new List<string>();
                 if (it.Body != null)
@@ -417,6 +494,19 @@ namespace EDToolbox
                 Btn("Fly to", () => orrery.FocusOn(it), BtnKind.Soft, "Centre the view on it"),
                 Btn("⧉", () => Copy(this, it.Name), BtnKind.Ghost, "Copy the name")), kindChip));
             details.Children.Add(T(name, 20, Look.Text, FontWeight.SemiBold));
+            if (it.Ship != null)
+            {
+                var sp = it.Ship;
+                details.Children.Add(Kit.Dim(Orrery.ShipKindLine(sp), 12.5));
+                details.Children.Add(T(char.ToUpper(sp.Where[0]) + sp.Where.Substring(1), 13, Look.AccentText, FontWeight.Medium));
+                if (!string.IsNullOrEmpty(sp.Ship)) details.Children.Add(KeyValue("Ship", (sp.ShipName != null ? sp.ShipName + " · " : "") + sp.Ship));
+                if (sp.Alt.HasValue && !sp.Docked && !sp.Landed) details.Children.Add(KeyValue("Altitude", sp.Alt.Value >= 10000 ? $"{sp.Alt.Value / 1000:N0} km" : $"{sp.Alt.Value:N0} m"));
+                if (!sp.IsMe) details.Children.Add(KeyValue("Updated", sp.Age + " · from " + sp.Source));
+                if (it.Parent != null && it.Parent.Kind == OrreryKind.Star && string.IsNullOrEmpty(sp.Body) && !sp.Docked)
+                    details.Children.Add(Kit.Dim("Shown next to the arrival star: " + (sp.Source == "EDSM" || sp.Source == "Shared folder" ? sp.Source + " only knows the system." : "not near a body or station right now."), 11.5));
+                return;
+            }
+
             var ls = it.DistanceLs;
             if (ls.HasValue) details.Children.Add(T(ls.Value < 0.5 ? "The arrival star" : $"{ls.Value:N0} Ls from the arrival star", 13, Look.AccentText, FontWeight.Medium));
 

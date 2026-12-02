@@ -78,6 +78,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - Copy system names for the in-game galaxy map
 - Titans layer (the eight Thargoid Titans) and Thargoid war layer (war states from your journals and Spansh)
 - 3D system map in its own window: orrery with drawn planet and star textures, rings, stations, settlements, distances from the arrival star, filters and a location list
+- **Friends:** friends' ships on the Galaxy map and in the 3D map, live between ED Toolbox users (encrypted group code, ntfy relay) or from EDSM; your own ship in the 3D map (docked, on the surface at your coordinates, or near a body)
 
 ## Codex
 - Your Codex entries, with filters: all, logged by me, not logged yet, new

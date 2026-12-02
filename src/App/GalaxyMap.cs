@@ -20,6 +20,7 @@ namespace EDToolbox
         public long Address;
         public IBrush Brush;
         public int Order;        // route index
+        public object Tag;       // e.g. a friend's ShipPosition
     }
 
     /// <summary>
@@ -384,7 +385,7 @@ namespace EDToolbox
             }
 
             // named markers
-            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power" && m.Kind != "Thargoid" && m.Kind != "Titan"))
+            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power" && m.Kind != "Thargoid" && m.Kind != "Titan" && m.Kind != "Friend"))
             {
                 var p = ToScreen(m.X, m.Z);
                 if (!OnScreen(p)) continue;
@@ -421,6 +422,27 @@ namespace EDToolbox
 
                 var showLabel = m.Kind == "Landmark" || (m.Kind == "Place" && scale > 0.25) || (m.Kind == "Found" && scale > 0.4) || (m.Kind == "Route" && scale > 0.6 && (m.Order == 0 || m.Order == route.Count - 1)) || (m.Kind == "Guardian" && scale > 0.6) || m.Kind == "Pin";
                 if (showLabel) TryLabel(ctx, m.Name, new Point(p.X + 8, p.Y - 7), m.Kind == "Landmark" ? 12 : 11, brush);
+            }
+
+            // friends' ships: an arrowhead with their name, above everything but you
+            foreach (var m in visible.Where(m => m.Kind == "Friend"))
+            {
+                var p = ToScreen(m.X, m.Z);
+                if (!OnScreen(p)) continue;
+                var brush = m.Brush ?? Look.Good;
+                var g = new StreamGeometry();
+                using (var gc = g.Open())
+                {
+                    gc.BeginFigure(new Point(p.X, p.Y - 8), true);
+                    gc.LineTo(new Point(p.X + 6, p.Y + 6));
+                    gc.LineTo(new Point(p.X, p.Y + 3));
+                    gc.LineTo(new Point(p.X - 6, p.Y + 6));
+                    gc.EndFigure(true);
+                }
+
+                ctx.DrawEllipse(null, new Pen(brush, 1.4), p, 11, 11);
+                ctx.DrawGeometry(brush, new Pen(new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), 1), g);
+                Label(ctx, m.Name, new Point(p.X + 14, p.Y - 8), 12, brush, true);
             }
 
             // you
