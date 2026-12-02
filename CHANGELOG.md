@@ -3,6 +3,7 @@
 All notable changes to ED Toolbox 2. Newest first.
 
 ## Unreleased
+- **New: Road to Riches** (Exploration → Road to Riches): a Spansh route through nearby high-value bodies (terraformables, water, ammonia and earth-like worlds) with jump range, radius, max systems, min value, max distance to arrival, mapping, loop and avoid-Thargoids settings. Shows the next stop and its bodies, copies the next system (auto-copy when a system is done) and ticks bodies off from your scans and DSS mapping.
 - **New: Friends on the maps** (Galaxy map → "👥 Friends"):
   - Friends' ships on the Galaxy map (Friends layer) and in the 3D system map, with "Their ship in 3D ⧉" to open their system and fly to them.
   - **Live with ED Toolbox friends**: everyone uses the same group code, and ED Toolbox shares your system, station, the body you're at and your spot on the surface as you play. Encrypted with the group code before it leaves your PC; passed on by a free ntfy relay (ntfy.sh, or your group's own server).
