@@ -50,6 +50,9 @@ namespace EDToolbox
         private Point dragStart;
         private ModuleDef dragCandidate;
         private string subtitle = "";
+        private bool planView = Look.Current.OutfittingView != "list";
+        private readonly Tap planBtn = Btn("Plan", null, BtnKind.Soft, "Slots drawn where they sit on the ship");
+        private readonly Tap listBtn = Btn("List", null, BtnKind.Soft, "Slots in rows by type");
 
         private class Option
         {
@@ -150,6 +153,20 @@ namespace EDToolbox
             var boardHost = new Grid { ClipToBounds = true };
             boardHost.Children.Add(hull);
             boardHost.Children.Add(boardScroll);
+            planBtn.Click += () => SetView(true);
+            listBtn.Click += () => SetView(false);
+            foreach (var b in new[] { planBtn, listBtn })
+            {
+                b.MinHeight = 28;
+                b.Padding = new Thickness(12, 4);
+            }
+
+            var viewToggle = Hz(4, planBtn, listBtn);
+            viewToggle.HorizontalAlignment = HorizontalAlignment.Right;
+            viewToggle.VerticalAlignment = VerticalAlignment.Top;
+            viewToggle.Margin = new Thickness(0, 0, 14, 0);
+            boardHost.Children.Add(viewToggle);
+            PaintViewToggle();
             var boardCard = Card(boardHost, 16);
 
             details.Margin = new Thickness(0, 0, 14, 0);
@@ -601,6 +618,14 @@ namespace EDToolbox
             var sub = Kit.Dim($"{build.Ship.Manufacturer} · hull {build.Ship.HullMass:0} t · masslock {build.Ship.Masslock:0}", 12);
             sub.HorizontalAlignment = HorizontalAlignment.Center;
             board.Children.Add(V(2, title, sub));
+            hull.IsVisible = !planView;
+            if (planView)
+            {
+                board.Children.Add(PlanBoard());
+                RefreshTiles();
+                return;
+            }
+
             var hardpoints = build.Ship.Slots.Where(s => s.Category == SlotCategory.Hardpoint).ToList();
             var utilities = build.Ship.Slots.Where(s => s.Category == SlotCategory.Utility).ToList();
             var standard = build.Ship.Slots.Where(s => s.Category == SlotCategory.Armour || s.Category == SlotCategory.Standard).ToList();
@@ -610,6 +635,118 @@ namespace EDToolbox
             board.Children.Add(Group("Core internals", standard));
             if (internals.Count > 0) board.Children.Add(Group("Optional internals", internals));
             RefreshTiles();
+        }
+
+        private void SetView(bool plan)
+        {
+            if (planView == plan) return;
+            planView = plan;
+            Look.Current.OutfittingView = plan ? "plan" : "list";
+            Look.Save();
+            PaintViewToggle();
+            if (build != null) RebuildBoard();
+        }
+
+        private void PaintViewToggle()
+        {
+            foreach (var (b, on) in new[] { (planBtn, planView), (listBtn, !planView) })
+            {
+                b.Normal = on ? Look.ActivePill : Look.Surface2;
+                b.Hovered = on ? Look.ActivePill : Look.Hover;
+                if (b.Child is TextBlock t) t.Foreground = on ? Look.OnActivePill : Look.Text;
+                b.Paint();
+            }
+        }
+
+        /// <summary>The blueprint plan: a top-down hull with every slot tile placed where it sits on the ship.</summary>
+        private Control PlanBoard()
+        {
+            var plan = ShipPlan.For(build.Ship);
+            var canvas = new Canvas { Width = plan.Width, Height = plan.Height };
+            canvas.Children.Add(new ShipPlanHull(plan));
+            foreach (var slot in build.Ship.Slots)
+            {
+                if (!plan.Pads.TryGetValue(slot.Id, out var r)) continue;
+                var tile = Tile(slot);
+                tile.MinHeight = 0;
+                tile.Width = r.Width;
+                tile.Height = r.Height;
+                tile.Padding = slot.Category == SlotCategory.Utility ? new Thickness(0) : new Thickness(6, 3, 8, 3);
+                tile.CornerRadius = new CornerRadius(slot.Category == SlotCategory.Utility ? r.Width / 2 : 10);
+                Canvas.SetLeft(tile, r.X);
+                Canvas.SetTop(tile, r.Y);
+                canvas.Children.Add(tile);
+            }
+
+            // bulkheads: the armour chip at the tail opens the armour slot
+            var armour = build.Ship.Slots.FirstOrDefault(s => s.Category == SlotCategory.Armour);
+            if (armour != null && plan.Armour.Width > 0)
+            {
+                var hit = new Tap { Width = plan.Armour.Width, Height = plan.Armour.Height, CornerRadius = new CornerRadius(10), Normal = Brushes.Transparent, Hovered = Soft(Look.Purple, 0x30) };
+                hit.Click += () => Select(armour);
+                ToolTip.SetTip(hit, "Bulkheads: click to change the armour");
+                hit.Paint();
+                Canvas.SetLeft(hit, plan.Armour.X);
+                Canvas.SetTop(hit, plan.Armour.Y);
+                canvas.Children.Add(hit);
+            }
+
+            return new Viewbox { Child = canvas, Stretch = Stretch.Uniform, MaxWidth = plan.Width * 1.25, Margin = new Thickness(0, 6, 0, 0) };
+        }
+
+        private static string CoreShort(string group)
+        {
+            switch (group)
+            {
+                case "pp": return "Power plant";
+                case "t": return "Thrusters";
+                case "fsd": return "FSD";
+                case "ls": return "Life support";
+                case "pd": return "Distributor";
+                case "s": return "Sensors";
+                case "ft": return "Fuel tank";
+                default: return group;
+            }
+        }
+
+        /// <summary>Small tile body for the plan: size badge, module name and one figure.</summary>
+        private Control PlanTileContent(SlotDef slot, Mount mount)
+        {
+            var color = mount == null ? Look.Faint : ColorFor(mount.Module);
+            if (slot.Category == SlotCategory.Utility)
+            {
+                var u = T(mount == null ? "U" : "●", mount == null ? 12 : 14, mount == null ? Look.Faint : color, FontWeight.Bold, false);
+                u.HorizontalAlignment = HorizontalAlignment.Center;
+                u.VerticalAlignment = VerticalAlignment.Center;
+                return u;
+            }
+
+            string big;
+            switch (slot.Category)
+            {
+                case SlotCategory.Hardpoint: big = new[] { "?", "S", "M", "L", "H" }[Math.Max(0, Math.Min(4, slot.Size))]; break;
+                default: big = slot.Size.ToString(); break;
+            }
+
+            var badge = T(big, 16, mount == null ? Look.Faint : color, FontWeight.Bold, false);
+            badge.Width = 22;
+            badge.TextAlignment = TextAlignment.Center;
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            badge.Margin = new Thickness(0, 0, 4, 0);
+            string name;
+            if (mount != null) name = slot.Category == SlotCategory.Standard ? $"{mount.Module.Class}{mount.Module.Rating} {CoreShort(slot.StandardGroup)}" : mount.Module.DisplayName;
+            else if (slot.Category == SlotCategory.Standard) name = CoreShort(slot.StandardGroup);
+            else name = slot.Label == "PAS" ? "Planetary approach" : slot.Category == SlotCategory.Hardpoint ? slot.Label : "Empty";
+            var line1 = T(name, 12, mount == null ? Look.Faint : Look.Text, FontWeight.SemiBold, false);
+            line1.TextTrimming = TextTrimming.CharacterEllipsis;
+            var second = mount == null
+                ? (slot.Category == SlotCategory.Standard ? "Empty" : slot.Category == SlotCategory.Hardpoint ? "Empty" : slot.Name == "Military" ? "Military" : slot.Eligible != null ? "Limited" : $"Class {slot.Size}")
+                : EngSummary(mount) ?? SlotValue(slot, mount) ?? Price(mount.Module);
+            var line2 = T(second ?? "", 10.5, mount != null && EngSummary(mount) != null ? Look.AccentText : Look.Dim, FontWeight.Medium, false);
+            line2.TextTrimming = TextTrimming.CharacterEllipsis;
+            var text = V(0, line1, line2);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            return Dock2(badge, text);
         }
 
         /// <summary>A board section, its slots grouped by the type of module fitted (empty slots last).</summary>
@@ -911,7 +1048,7 @@ namespace EDToolbox
                     t.HorizontalAlignment = HorizontalAlignment.Center;
                     t.TextAlignment = TextAlignment.Center;
                 }
-                tile.Child = Dock2(SizeBadge(slot, mount), panel);
+                tile.Child = planView ? PlanTileContent(slot, mount) : Dock2(SizeBadge(slot, mount), panel);
                 if (mount == null) ToolTip.SetTip(tile, $"{slot.Label}: empty · takes class {Math.Max(1, slot.Size)} and smaller\nClick to pick a module for it, or drag one here");
                 else ToolTip.SetTip(tile, ModuleTip(mount.Module, mount));
                 tile.Opacity = mount != null && !mount.Enabled ? 0.5 : 1;
@@ -921,7 +1058,7 @@ namespace EDToolbox
                 tile.Hovered = color == null ? Look.Hover : Soft(color, (byte)(Look.Dark ? 0x48 : 0x3A));
                 tile.ActiveBrush = color == null ? Look.AccentSoft : Soft(color, 0x60);
                 tile.Active = sel;
-                tile.BorderBrush = sel ? Look.Text : color != null ? Soft(color, 0x90) : Brushes.Transparent;
+                tile.BorderBrush = sel ? Look.Text : color != null ? Soft(color, 0x90) : planView ? Soft(Look.Dim, 0x70) : Brushes.Transparent;
                 tile.BorderThickness = new Thickness(sel ? 2 : 1, sel ? 2 : 3, sel ? 2 : 1, sel ? 2 : 1);
                 if (color != null && panel.Children.Count > 1) ((TextBlock)panel.Children[1]).Foreground = Look.Text;
                 tile.Paint();

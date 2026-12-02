@@ -2,6 +2,9 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
+## Unreleased
+- **Outfitting: ship plan view.** The ship board now draws the ship from above, like a blueprint, with every slot where it sits on the hull: hardpoints on the wings (odd ones on the nose), core modules down the spine from sensors to thrusters, optional internals in the side bays and utility mounts behind the guns. Drag modules onto the tiles and click them as before; the Armour tag at the tail opens the bulkheads. "Plan / List" in the corner switches back to the old rows, and the choice is remembered. Hulls are generic shapes per ship family, generated from each ship's slot list.
+
 ## 2.2.42
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.

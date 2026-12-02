@@ -55,6 +55,7 @@ namespace EDToolbox
             public string Page { get; set; } = "overview";
             public List<TileDef> Overview { get; set; }
             public bool OverviewLocked { get; set; } = true;
+            public string OutfittingView { get; set; } = "plan";
         }
 
         public static Settings Current { get; private set; } = new Settings();
