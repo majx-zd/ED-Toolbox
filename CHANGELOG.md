@@ -2,6 +2,17 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
+## Unreleased
+- **New: Outfitting templates** (Outfitting → "Templates…"): ready-made loadouts for every ship, built from its real slots, sizes and hull mass.
+  - **Best modules**: the stock layout with every module at the biggest class the slot takes, best rating (e.g. 4E fuel scoop → 5A).
+  - **Exploration**: biggest A fuel scoop, Guardian FSD booster, AFMU, SRV, light shield, the lightest power plant / thrusters / distributor that still do the job, the FSD (regular or SCO) with the longer jump.
+  - **Hauler** (cargo in every free slot), **passenger liners** (economy max seats, or luxury / first class) with scoop and docking computer.
+  - **Mining** by type: laser (refinery + limpets), deep core (pulse wave analyser, seismic charges, abrasion blasters, no refinery), surface deposits (abrasion blasters) and sub-surface (displacement missiles).
+  - **Combat**: PvE (gimballed beams + multi-cannons, shield cell bank, reinforcements) and PvP (fixed plasma accelerators + rails, chaff, heat sink, two cell banks).
+  - **Engineered** tick box: the usual G5 blueprints and experimentals for the role (e.g. Increased Range + Mass Manager, Dirty Drives + Drag Drives, Heavy Duty + Super Capacitors, Efficient + Thermal Vent beams).
+  - Power is checked: support modules are lightened and cell banks planned powered off if the power plant is short, with a note.
+- **Outfitting → Materials for this build → "Add this engineering to the shopping list"**: puts every planned blueprint grade and experimental of any build (template, saved or imported) on the Engineering shopping list.
+
 ## 2.2.42
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.

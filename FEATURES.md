@@ -35,6 +35,8 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 ## Outfitting
 - **Module prices everywhere**; engineered values and in-game size badges on every slot
 - **Ship builder:**
+  - Templates for every ship: stock, best modules, exploration, hauler, passenger liner, mining (laser, deep core, surface deposits, sub-surface), PvE and PvP combat; each also fully engineered with experimentals
+  - Put a build's engineering on the shopping list in one click
   - Module tiles you drag into slots; size, slot type and shield-mass limits are enforced
   - Word search
   - Hover for stock vs engineered values (by grade and experimental)
