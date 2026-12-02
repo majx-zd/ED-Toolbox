@@ -121,6 +121,41 @@ namespace EDToolbox
             }
         }
 
+        private static Mesh meShip, friendShip;
+
+        /// <summary>A small generic ship: a wedge hull with a lit canopy and engines, trimmed in your colour or a friend's.</summary>
+        public static Mesh ShipMesh(ShipPosition p)
+        {
+            lock (cache)
+            {
+                if (p != null && p.IsMe) return meShip ?? (meShip = Ship(0xFFB43C));
+                return friendShip ?? (friendShip = Ship(0x4CE08A));
+            }
+        }
+
+        private static Mesh Ship(uint trim)
+        {
+            var m = new Mesh();
+            Vec3 P(double x, double y, double z) => new Vec3(x, y, z);
+            const uint hull = 0xD8DDE4, dark = 0x6A707A;
+            // wedge: nose at +z, wide flat rear
+            Vec3 nose = P(0, 0.02, 1), rl = P(-0.75, 0, -0.7), rr = P(0.75, 0, -0.7), top = P(0, 0.26, -0.55), bot = P(0, -0.16, -0.6);
+            m.Tri(nose, rr, top, hull);
+            m.Tri(nose, top, rl, Mesh.Shade(hull, 0.92));
+            m.Tri(nose, bot, rr, dark);
+            m.Tri(nose, rl, bot, dark);
+            m.Quad(rl, top, rr, bot, dark);
+            // canopy
+            m.Tri(P(0, 0.11, 0.42), P(0.12, 0.13, 0.12), P(-0.12, 0.13, 0.12), 0x7FD0FF, true);
+            // trim stripes along the wings
+            m.Tri(P(0.5, 0.012, -0.45), P(0.72, 0.004, -0.66), P(0.35, 0.07, -0.55), trim, true);
+            m.Tri(P(-0.5, 0.012, -0.45), P(-0.35, 0.07, -0.55), P(-0.72, 0.004, -0.66), trim, true);
+            // engines
+            m.Box(0.25, 0.02, -0.72, 0.1, 0.06, 0.02, 0x9FD8FF, null, true);
+            m.Box(-0.25, 0.02, -0.72, 0.1, 0.06, 0.02, 0x9FD8FF, null, true);
+            return m;
+        }
+
         public static string Kind(NearStation st)
         {
             var t = (st?.Type ?? "").ToLowerInvariant();

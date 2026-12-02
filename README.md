@@ -27,7 +27,7 @@ ED Toolbox 2 is a full rewrite of my EDEngineer mod, built with Avalonia and .NE
   - A system planner with tier points and facility effects.
   - Haul lists you can share with your squadron.
   - Frontier account (CAPI) login.
-- **Galaxy map**: your route, visited systems and points of interest, plus a **Powerplay layer** showing who controls which systems, **Thargoid war and Titan layers**, and a **3D system map** (orrery) for any system.
+- **Galaxy map**: your route, visited systems and points of interest, plus a **Powerplay layer** showing who controls which systems, **Thargoid war and Titan layers**, a **3D system map** (orrery) for any system, and **friends' ships** (live between ED Toolbox users, or from EDSM).
 - **Powerplay**: your rank, merits, next rank, perks, module unlocks and the full rank list.
 - **Carrier & squadron**:
   - Fleet and squadron carrier status.

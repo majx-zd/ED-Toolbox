@@ -31,7 +31,7 @@ namespace EDToolbox
             ("Alpha Centauri", 3.03125, -0.09375, 3.15625, "Hutton Orbital")
         };
 
-        private static readonly string[] Layers = { "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power", "Titan", "Thargoid" };
+        private static readonly string[] Layers = { "Friend", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power", "Titan", "Thargoid" };
         private readonly Dictionary<string, NearSystem> thargoidLoaded = new Dictionary<string, NearSystem>(StringComparer.OrdinalIgnoreCase);
         private readonly TextBlock thargoidStatus = Kit.Dim("", 11.5);
         private Tap thargoidTap;
@@ -79,6 +79,7 @@ namespace EDToolbox
             Add(Btn("◎ Me", CenterOnMe, BtnKind.Soft, "Centre on your position"));
             Add(Btn("Whole galaxy", map.FitGalaxy, BtnKind.Soft));
             Add(Btn("◉ System map ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Soft, "3D map of the system you are in, in its own window: stars, planets, moons, stations and settlements"));
+            Add(Btn("👥 Friends", ShowFriends, BtnKind.Soft, "Friends' ships on the map: add friends (EDSM) and share positions live with your group"));
             map.Hidden.Add("Power");
             map.Hidden.Add("Thargoid");
             foreach (var layer in Layers)
@@ -157,10 +158,10 @@ namespace EDToolbox
             var sideScroll = Scroll(side);
             sideScroll.Padding = new Thickness(0, 0, 12, 0);
             Content = Toolbar(bar, Cols("*,370", 18, left, Card(sideScroll, 18)));
-            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f);
+            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f);
         }
 
-        private static string LayerName(string layer) => layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
 
         public void ShowSearch(string text)
         {
@@ -231,6 +232,9 @@ namespace EDToolbox
             foreach (var t in ThargoidWar.Titans)
                 markers.Add(new GalaxyMarker { Name = t.System, X = t.Pos[0], Y = t.Pos[1], Z = t.Pos[2], Kind = "Titan", Brush = GalaxyMap.TitanBrush,
                     Detail = $"Titan {t.Name} · arrived {t.Arrived} · destroyed {t.Destroyed}" + (t.Note != null ? " · " + t.Note : "") });
+            foreach (var f in Friends.Instance.Positions().Where(f => f.StarPos != null && f.StarPos.Length == 3))
+                markers.Add(new GalaxyMarker { Name = "CMDR " + f.Commander, X = f.StarPos[0], Y = f.StarPos[1], Z = f.StarPos[2], Kind = "Friend", Brush = Orrery.FriendBrush, Tag = f,
+                    Detail = $"{f.System} · {f.Where} · {f.Age} · {f.Source}" });
             foreach (var l in Landmarks) markers.Add(new GalaxyMarker { Name = l.name, X = l.x, Y = l.y, Z = l.z, Kind = "Landmark", Detail = l.note, Brush = Look.Second });
             markers.AddRange(found);
             map.Markers = markers;
@@ -483,6 +487,28 @@ namespace EDToolbox
         {
             side.Children.Clear();
             side.Children.Add(Chip(m.Kind == "Place" ? "Place" : m.Kind == "Found" ? "Search result" : m.Kind, Look.Surface2, m.Brush ?? Look.Accent));
+            if (m.Tag is ShipPosition friend)
+            {
+                side.Children.Add(T(m.Name, 22, Look.Text, FontWeight.SemiBold));
+                side.Children.Add(T(friend.System, 15, Look.Text, FontWeight.Medium));
+                side.Children.Add(T(char.ToUpper(friend.Where[0]) + friend.Where.Substring(1), 13, Look.AccentText, FontWeight.Medium));
+                if (!string.IsNullOrEmpty(friend.Ship)) side.Children.Add(KeyValue("Ship", (friend.ShipName != null ? friend.ShipName + " · " : "") + friend.Ship));
+                side.Children.Add(KeyValue("Updated", friend.Age + " · from " + friend.Source));
+                side.Children.Add(T(DistanceText(m.X, m.Y, m.Z), 13, Look.AccentText, FontWeight.Medium));
+                var fly = Btn("Their ship in 3D ⧉", () => SystemMapWindow.OpenFor(friend), BtnKind.Primary, "Open their system's 3D map and fly to their ship");
+                fly.HorizontalAlignment = HorizontalAlignment.Stretch;
+                side.Children.Add(fly);
+                var row = new WrapPanel();
+                foreach (var b in new[] { Btn("⧉ Copy system name", () => CopyName(friend.System), BtnKind.Soft), Btn("All friends", ShowFriends, BtnKind.Ghost) })
+                {
+                    b.Margin = new Thickness(0, 0, 6, 6);
+                    row.Children.Add(b);
+                }
+
+                side.Children.Add(row);
+                return;
+            }
+
             side.Children.Add(T(m.Name, 22, Look.Text, FontWeight.SemiBold));
             if (!string.IsNullOrEmpty(m.Detail)) side.Children.Add(T(m.Detail, 13, Look.Dim));
             side.Children.Add(T(DistanceText(m.X, m.Y, m.Z), 13, Look.AccentText, FontWeight.Medium));
@@ -550,6 +576,128 @@ namespace EDToolbox
                 SystemInfoCard.PointsOfInterest(info, m.Name);
                 info.Children.Add(Kit.Dim("Couldn't load: " + ex.GetBaseException().Message, 11.5));
             }
+        }
+
+        // ------------------------------------------------------------------ friends
+
+        private void ShowFriends()
+        {
+            if (map.Hidden.Remove("Friend")) Refresh();
+            side.Children.Clear();
+            var fr = Friends.Instance;
+            side.Children.Add(CardHeader("Friends", "Their ships on the Galaxy map and in the 3D system map"));
+
+            // you
+            var me = fr.Me();
+            if (!string.IsNullOrEmpty(me.System))
+            {
+                var you = new Tap { Padding = new Thickness(10, 8), CornerRadius = new CornerRadius(12), Normal = Look.Surface2,
+                    Child = Dock(Btn("3D ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Ghost, "Your system in 3D, with your ship"),
+                        V(0, T("You · " + me.System, 13, Orrery.MeBrush, FontWeight.SemiBold, false), Kit.Dim(me.Where, 11))) };
+                you.Click += CenterOnMe;
+                you.Paint();
+                side.Children.Add(you);
+            }
+
+            // everyone we know about
+            var positions = fr.Positions();
+            foreach (var p in positions)
+            {
+                var pos = p;
+                var row = new Tap { Padding = new Thickness(10, 8), CornerRadius = new CornerRadius(12), Normal = Look.Surface2,
+                    Child = Dock(Hz(4, Btn("3D ⧉", () => SystemMapWindow.OpenFor(pos), BtnKind.Ghost, "Their system in 3D, flying to their ship")),
+                        V(0, T("CMDR " + p.Commander, 13, Orrery.FriendBrush, FontWeight.SemiBold, false), Kit.Dim($"{p.System} · {p.Where}", 11), Kit.Dim($"{p.Age} · {p.Source}", 10.5))) };
+                row.Click += () =>
+                {
+                    if (pos.StarPos == null) return;
+                    var mk = map.Markers.FirstOrDefault(x => x.Tag is ShipPosition sp && sp.Commander == pos.Commander);
+                    map.CenterOn(pos.StarPos[0], pos.StarPos[2], 2);
+                    if (mk != null)
+                    {
+                        map.Selected = mk;
+                        map.InvalidateVisual();
+                        ShowMarker(mk);
+                    }
+                };
+                row.Paint();
+                side.Children.Add(row);
+            }
+
+            var waiting = fr.List.Where(f => !positions.Any(p => string.Equals(p.Commander, f.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+            foreach (var f in waiting) side.Children.Add(Kit.Dim("CMDR " + f.Name + ": no position yet" + (fr.UseEdsm ? " (EDSM has none, or their profile is private)" : ""), 11.5));
+            if (positions.Count == 0 && waiting.Count == 0 && string.IsNullOrEmpty(me.System)) side.Children.Add(Kit.Dim("No friends yet. Add them below.", 12));
+
+            // EDSM friends list
+            side.Children.Add(Sep());
+            side.Children.Add(H("Friends on EDSM", 14));
+            side.Children.Add(Kit.Dim("For friends who send their flights to EDSM (EDMC, EDDiscovery…). Their EDSM profile must be public, or they give you their EDSM API key. Checked every 90 seconds; EDSM knows the system and station, not where they are inside the system.", 11.5));
+            foreach (var f in fr.List)
+            {
+                var name = f.Name;
+                side.Children.Add(Dock(Btn("✕", () =>
+                {
+                    Friends.Instance.RemoveFriend(name);
+                    ShowFriends();
+                }, BtnKind.Ghost, "Remove"), T("CMDR " + f.Name + (string.IsNullOrEmpty(f.EdsmApiKey) ? "" : "  ·  API key set"), 12.5, Look.Text, FontWeight.Medium, false)));
+            }
+
+            var nameBox = Input("Commander name");
+            var keyBox = Input("EDSM API key (optional)");
+            var add = Btn("Add friend", () =>
+            {
+                Friends.Instance.AddFriend(nameBox.Text, keyBox.Text);
+                ShowFriends();
+            }, BtnKind.Primary);
+            nameBox.KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Enter) add.Fire();
+            };
+            side.Children.Add(nameBox);
+            side.Children.Add(keyBox);
+            side.Children.Add(add);
+            var edsm = new CheckBox { Content = "Look my friends up on EDSM", IsChecked = fr.UseEdsm };
+            edsm.IsCheckedChanged += (s, e) => Friends.Instance.SetUseEdsm(edsm.IsChecked == true);
+            side.Children.Add(edsm);
+            if (!string.IsNullOrEmpty(fr.EdsmStatus)) side.Children.Add(Kit.Dim(fr.EdsmStatus, 11));
+
+            // live sharing
+            side.Children.Add(Sep());
+            side.Children.Add(H("Live with ED Toolbox friends", 14));
+            side.Children.Add(Kit.Dim("Everyone in the group uses the same group code. ED Toolbox then shares your system, station, the body you're at and your spot on the surface as you play, and shows theirs. Positions are encrypted with the code before they leave your PC, so the relay (ntfy.sh, free) only passes on unreadable data.", 11.5));
+            var code = Input("Group code", fr.LiveCode);
+            var server = Input("Relay server", fr.LiveServer);
+            ToolTip.SetTip(server, "An ntfy server. ntfy.sh is free; your group can also run its own and put its address here.");
+            var share = new CheckBox { Content = "Share my position live with this group", IsChecked = fr.ShareLive };
+            var liveStatus = Kit.Dim("Live: " + fr.LiveStatus, 11);
+            void Apply()
+            {
+                if (share.IsChecked == true && string.IsNullOrWhiteSpace(code.Text)) code.Text = Friends.NewCode();
+                Friends.Instance.SetLive(share.IsChecked == true, code.Text, server.Text);
+                liveStatus.Text = "Live: " + Friends.Instance.LiveStatus;
+            }
+
+            share.IsCheckedChanged += (s, e) => Apply();
+            var codeRow = new WrapPanel();
+            foreach (var b in new[]
+            {
+                Btn("New code", () =>
+                {
+                    code.Text = Friends.NewCode();
+                    if (share.IsChecked == true) Apply();
+                }, BtnKind.Soft, "Make a new random group code and send it to your friends"),
+                Btn("⧉ Copy code", () => Copy(this, code.Text ?? ""), BtnKind.Ghost),
+                Btn("Use this code", Apply, BtnKind.Ghost, "Join the group with the code you typed or pasted")
+            })
+            {
+                b.Margin = new Thickness(0, 0, 6, 6);
+                codeRow.Children.Add(b);
+            }
+
+            side.Children.Add(code);
+            side.Children.Add(codeRow);
+            side.Children.Add(share);
+            side.Children.Add(server);
+            side.Children.Add(liveStatus);
         }
 
         private void ShowPoint(double x, double z)

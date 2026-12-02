@@ -64,7 +64,8 @@ namespace EDToolbox
         Barycentre,
         Station,
         Settlement,
-        Carrier
+        Carrier,
+        Ship
     }
 
     /// <summary>One thing on the system map: a body (star / planet / moon), a barycentre, or a station.</summary>
@@ -73,6 +74,8 @@ namespace EDToolbox
         public OrreryKind Kind;
         public LayoutBody Body;
         public NearStation Station;
+        /// <summary>A commander's ship (you or a friend).</summary>
+        public ShipPosition Ship;
         public OrreryItem Parent;
         public List<OrreryItem> Children = new List<OrreryItem>();
         public double Radius;            // display units
@@ -86,13 +89,15 @@ namespace EDToolbox
         /// <summary>Station placed by its distance from arrival (Spansh didn't say which body it orbits).</summary>
         public bool NearBody;
 
-        public string Name => Body?.Name ?? Station?.Name ?? "";
+        public string Name => Body?.Name ?? Station?.Name ?? (Ship != null ? (Ship.IsMe ? "You" : "CMDR " + Ship.Commander) : "");
         /// <summary>Distance from the arrival star; a station without its own uses its body's, a carrier never guesses.</summary>
         public double? DistanceLs => Body?.DistanceLs ?? Station?.DistanceLs ?? (Kind == OrreryKind.Carrier || Parent?.Kind == OrreryKind.Star && !NearBody ? null : Parent?.DistanceLs);
         /// <summary>The station was drawn as a 3D model this frame (no flat icon needed).</summary>
         public bool MeshDrawn;
         public bool IsBody => Kind == OrreryKind.Star || Kind == OrreryKind.Planet || Kind == OrreryKind.Moon;
         public bool IsStation => Kind == OrreryKind.Station || Kind == OrreryKind.Settlement || Kind == OrreryKind.Carrier;
+        /// <summary>Stations, carriers and ships: small things drawn as models with stacked labels.</summary>
+        public bool IsSmall => IsStation || Kind == OrreryKind.Ship;
     }
 
     /// <summary>
@@ -247,6 +252,80 @@ namespace EDToolbox
             FitAll();
         }
 
+        // ------------------------------------------------------------------ ships (you and friends)
+
+        /// <summary>
+        /// Puts these ships on the map (yours and friends' in this system): docked at their station, at their spot on a
+        /// body's surface, near the body they are at, or near the arrival star when nothing more is known.
+        /// </summary>
+        public void SetShips(IEnumerable<ShipPosition> ships)
+        {
+            var sel = Selected?.Ship?.Commander;
+            var foc = Focused?.Ship?.Commander;
+            Items.RemoveAll(i => i.Kind == OrreryKind.Ship);
+            foreach (var p in Items) p.Children.RemoveAll(c => c.Kind == OrreryKind.Ship);
+            if (Layout == null)
+            {
+                InvalidateVisual();
+                return;
+            }
+
+            var main = Items.FirstOrDefault(b => b.Kind == OrreryKind.Star && b.Body.MainStar) ?? Items.FirstOrDefault(b => b.Kind == OrreryKind.Star);
+            var i = 0;
+            foreach (var sp in ships.Where(x => x != null))
+            {
+                OrreryItem parent = null;
+                if (!string.IsNullOrEmpty(sp.Station) && sp.Docked)
+                    parent = Items.FirstOrDefault(x => x.IsStation && string.Equals(x.Station.Name, sp.Station, StringComparison.OrdinalIgnoreCase));
+                if (parent == null && !string.IsNullOrEmpty(sp.Body))
+                    parent = Items.FirstOrDefault(x => x.IsBody && (string.Equals(x.Name, sp.Body, StringComparison.OrdinalIgnoreCase) ||
+                                                                       string.Equals(SystemLayoutParser.ShortName(x.Name, Layout.Name), SystemLayoutParser.ShortName(sp.Body, Layout.Name), StringComparison.OrdinalIgnoreCase)));
+                if (parent == null && !string.IsNullOrEmpty(sp.Station))
+                    parent = Items.FirstOrDefault(x => x.IsStation && string.Equals(x.Station.Name, sp.Station, StringComparison.OrdinalIgnoreCase));
+                parent = parent ?? main;
+                var it = new OrreryItem { Kind = OrreryKind.Ship, Ship = sp, Parent = parent, Index = i++, Radius = 0.3 };
+                parent?.Children.Add(it);
+                Items.Add(it);
+            }
+
+            Recompute();
+            Selected = Items.FirstOrDefault(x => x.Ship != null && x.Ship.Commander == sel && sel != null) ?? (Selected?.Kind == OrreryKind.Ship ? null : Selected);
+            if (foc != null) Focused = Items.FirstOrDefault(x => x.Ship != null && x.Ship.Commander == foc) ?? Focused;
+            InvalidateVisual();
+        }
+
+        private Vec3 ShipPos(OrreryItem it, Vec3 parentPos)
+        {
+            var p = it.Parent;
+            var sp = it.Ship;
+            if (p == null) return parentPos;
+            var h = BodyTextures.StableHash(sp.Commander ?? "");
+            var ang = (h % 6283) / 1000.0;
+            if (p.IsStation)
+            {
+                // docked: just off the station (a settlement: just above it, away from its body)
+                if (p.Kind == OrreryKind.Settlement && p.Parent != null)
+                    return parentPos + (parentPos - p.Parent.Pos).Norm() * (0.45 + it.Index * 0.25);
+                return parentPos + new Vec3(Math.Cos(ang) * p.Radius * 0.9, p.Radius * 1.05 + it.Index * 0.3, Math.Sin(ang) * p.Radius * 0.9);
+            }
+
+            if (p.IsBody && p.Kind != OrreryKind.Star && sp.Lat.HasValue && sp.Lon.HasValue)
+            {
+                // at their spot on the surface (or above it)
+                var lat = sp.Lat.Value * Math.PI / 180;
+                var lon = sp.Lon.Value * Math.PI / 180;
+                var km = p.Body?.Radius ?? 3000;
+                var up = Math.Max(0.035, Math.Min(0.6, (sp.Alt ?? 0) / 1000 / km));
+                var r = p.Radius * (1 + up);
+                var local = new Vec3(Math.Cos(lat) * Math.Cos(lon) * r, Math.Sin(lat) * r, Math.Cos(lat) * Math.Sin(lon) * r);
+                return parentPos + BodyFrame(p.Body).Apply(local);
+            }
+
+            // near the body (approach, orbit, supercruise) or the arrival star
+            var rr = p.Kind == OrreryKind.Star ? p.Radius * 1.7 + 2 : Clearance(p) * 1.08 + p.Radius * 0.25 + 0.8;
+            return parentPos + new Vec3(Math.Cos(ang) * rr, p.Radius * 0.35 + it.Index * 0.4, Math.Sin(ang) * rr);
+        }
+
         private static double StationRadius(NearStation st) => st.IsCarrier ? 0.55 : st.IsSettlement ? 0.6 : 0.8;
 
         private static OrreryKind StationKind(NearStation st) => st.IsCarrier ? OrreryKind.Carrier : st.IsSettlement ? OrreryKind.Settlement : OrreryKind.Station;
@@ -339,7 +418,8 @@ namespace EDToolbox
                 if (done.Contains(it)) return it.Pos;
                 done.Add(it);
                 var parent = it.Parent != null ? Place(it.Parent) : new Vec3(0, 0, 0);
-                if (it.IsStation) it.Pos = parent + StationOffset(it);
+                if (it.Kind == OrreryKind.Ship) it.Pos = ShipPos(it, parent);
+                else if (it.IsStation) it.Pos = parent + StationOffset(it);
                 else it.Pos = parent + DisplayOffset(it, it.Body != null ? MeanAnomalyNow(it.Body) : 0);
                 return it.Pos;
             }
@@ -415,10 +495,10 @@ namespace EDToolbox
             var body = it.Kind == OrreryKind.Settlement ? it.Parent : it;
             Focused = body;
             var kids = Items.Where(i => i != body && IsDescendant(i, body) && i.IsBody).ToList();
-            var ext = body.IsStation ? body.Radius * 2.6
+            var ext = body.IsSmall ? body.Radius * (body.Kind == OrreryKind.Ship ? 6 : 2.6)
                 : Math.Max(Math.Max(body.Radius * 3.2, kids.Count > 0 ? Extent(kids, body.Pos) * 1.05 : 0), 8);
             // look at it from the lit side
-            if (body.IsStation && body.Parent != null && body.Parent.IsBody && body.Parent.Kind != OrreryKind.Star)
+            if (body.IsSmall && body.Parent != null && body.Parent.IsBody && body.Parent.Kind != OrreryKind.Star)
             {
                 // a station: from its outer side, with its planet as the backdrop
                 var l = body.Pos - body.Parent.Pos;
@@ -715,12 +795,12 @@ namespace EDToolbox
             foreach (var it in Items)
             {
                 if (!it.OnScreen || !it.Visible || it.Kind == OrreryKind.Barycentre) continue;
-                var r = Math.Max(it.ScreenRadius, it.IsStation ? 6 : 7);
+                var r = Math.Max(it.ScreenRadius, it.IsSmall ? 6 : 7);
                 var dx = it.Screen.X - p.X;
                 var dy = it.Screen.Y - p.Y;
                 var d = Math.Sqrt(dx * dx + dy * dy);
                 if (d > r + 3) continue;
-                var score = d - r + it.Cam.Z * 1e-6 + (it.IsStation ? -2 : 0);
+                var score = d - r + it.Cam.Z * 1e-6 + (it.Kind == OrreryKind.Ship ? -4 : it.IsStation ? -2 : 0);
                 if (score < bestD)
                 {
                     bestD = score;
@@ -797,7 +877,7 @@ namespace EDToolbox
                 foreach (var it in Items.Where(i => i.Visible && i.IsBody && i.Parent != null && i.Body.SemiMajorAxisAu > 0)) Orbit(it);
             }
 
-            foreach (var s in Items.Where(i => i.IsStation).OrderByDescending(i => i.Cam.Z))
+            foreach (var s in Items.Where(i => i.IsSmall).OrderByDescending(i => i.Cam.Z))
             {
                 s.MeshDrawn = false;
                 if (s.Visible && s.Kind != OrreryKind.Settlement && s.Cam.Z > 0.05) DrawModel(s);
@@ -961,10 +1041,10 @@ namespace EDToolbox
         {
             var size = focal * it.Radius / it.Cam.Z;
             if (size < 5) return;
-            var mesh = StationModels.For(it.Station);
+            var mesh = it.Kind == OrreryKind.Ship ? StationModels.ShipMesh(it.Ship) : StationModels.For(it.Station);
             var h = BodyTextures.StableHash(it.Name);
-            var spin = it.Kind == OrreryKind.Carrier ? (h % 628) / 100.0 : (SimTime - new DateTime(2020, 1, 1)).TotalMinutes / 6 % 1.0 * 2 * Math.PI + h % 7;
-            var model = Mat3.RotY(spin) * Mat3.RotX(it.Kind == OrreryKind.Carrier ? 0 : ((h >> 4) % 100 - 50) / 300.0);
+            var spin = it.Kind == OrreryKind.Carrier || it.Kind == OrreryKind.Ship ? (h % 628) / 100.0 : (SimTime - new DateTime(2020, 1, 1)).TotalMinutes / 6 % 1.0 * 2 * Math.PI + h % 7;
+            var model = Mat3.RotY(spin) * Mat3.RotX(it.Kind == OrreryKind.Carrier || it.Kind == OrreryKind.Ship ? 0 : ((h >> 4) % 100 - 50) / 300.0);
             var toCam = FlipY * camRot;
             var light = LightFor(it);
             var L = light != null ? (light.Cam - it.Cam).Norm() : new Vec3(0, 0, -1);
@@ -1187,7 +1267,13 @@ namespace EDToolbox
             return string.IsNullOrEmpty(t) ? "Station" : char.ToUpper(t[0]) + t.Substring(1).ToLowerInvariant();
         }
 
-        private static IBrush StationBrush(OrreryItem it) => it.Kind == OrreryKind.Carrier ? Look.Purple : it.Kind == OrreryKind.Settlement ? Look.Warn : Look.Info;
+        public static readonly IBrush MeBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xB4, 0x3C));
+        public static readonly IBrush FriendBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xE0, 0x8A));
+
+        public static string ShipKindLine(ShipPosition p) => (p.IsMe ? "Your ship" : p.Mode == "On foot" ? "Friend · on foot" : p.Mode == "SRV" ? "Friend · SRV" : "Friend") +
+                                                             (string.IsNullOrEmpty(p.ShipName ?? p.Ship) || p.Mode == "On foot" ? "" : " · " + (p.ShipName ?? p.Ship)) + (p.IsMe ? "" : " · " + p.Source);
+
+        private static IBrush StationBrush(OrreryItem it) => it.Kind == OrreryKind.Ship ? (it.Ship.IsMe ? MeBrush : FriendBrush) : it.Kind == OrreryKind.Carrier ? Look.Purple : it.Kind == OrreryKind.Settlement ? Look.Warn : Look.Info;
 
         private bool Occluded(OrreryItem it)
         {
@@ -1247,11 +1333,29 @@ namespace EDToolbox
                 }
             }
 
+            // ships: an arrowhead, always on top
+            foreach (var s in Items.Where(i => i.Kind == OrreryKind.Ship && i.Visible && i.OnScreen && !i.MeshDrawn))
+            {
+                var p = s.Screen;
+                var g = new StreamGeometry();
+                using (var gc = g.Open())
+                {
+                    gc.BeginFigure(new Point(p.X, p.Y - 7), true);
+                    gc.LineTo(new Point(p.X + 5.5, p.Y + 5));
+                    gc.LineTo(new Point(p.X, p.Y + 2.5));
+                    gc.LineTo(new Point(p.X - 5.5, p.Y + 5));
+                    gc.EndFigure(true);
+                }
+
+                ctx.DrawEllipse(null, new Pen(StationBrush(s), 1.2), p, 10, 10);
+                ctx.DrawGeometry(StationBrush(s), outline, g);
+            }
+
             // selection / hover / focus rings
             void Ring(OrreryItem it, IBrush b, double thick)
             {
                 if (it == null || !it.OnScreen || it.ScreenRadius > 260) return;
-                var r = Math.Max(it.ScreenRadius + 5, it.IsStation ? 8 : 9);
+                var r = Math.Max(it.ScreenRadius + 5, it.IsSmall ? 8 : 9);
                 ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
             }
 
@@ -1262,36 +1366,39 @@ namespace EDToolbox
             var candidates = new List<OrreryItem>();
             if (Selected != null) candidates.Add(Selected);
             if (hover != null && hover != Selected) candidates.Add(hover);
+            // ships always get their label (yours first)
+            candidates.AddRange(Items.Where(i => i.Kind == OrreryKind.Ship && i.Visible && i.OnScreen && i != Selected && i != hover).OrderBy(i => i.Ship.IsMe ? 0 : 1));
             if (LabelMode > 0)
             {
-                candidates.AddRange(Items.Where(i => i.Visible && i.OnScreen && i != Selected && i != hover && i.Kind != OrreryKind.Barycentre && (!i.IsStation || LabelMode == 2 || i.Kind != OrreryKind.Settlement))
+                candidates.AddRange(Items.Where(i => i.Visible && i.OnScreen && i != Selected && i != hover && i.Kind != OrreryKind.Barycentre && i.Kind != OrreryKind.Ship && (!i.IsStation || LabelMode == 2 || i.Kind != OrreryKind.Settlement))
                                          .Where(i => LabelMode == 2 || i.Kind == OrreryKind.Star || i.Kind == OrreryKind.Planet || i.ScreenRadius > 9)
                                          .OrderBy(i => i.Kind == OrreryKind.Star ? 0 : 1).ThenByDescending(i => i.ScreenRadius));
             }
 
             foreach (var it in candidates)
             {
-                if (!it.OnScreen || (it.IsStation && !it.MeshDrawn && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
+                if (!it.OnScreen || (it.IsSmall && !it.MeshDrawn && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
                 var name = SystemLayoutParser.ShortName(it.Name, Layout?.Name);
                 if (string.IsNullOrEmpty(name)) name = it.Name;
                 var ls = it.DistanceLs;
-                var sub = ls.HasValue ? (ls.Value < 0.5 ? "0 Ls · arrival star" : $"{ls.Value:N0} Ls") : it.IsStation ? "distance not known" : "";
-                var kindLine = it.IsStation ? StationTypeName(it.Station) : null;
-                var brush = it == Selected ? Brushes.White : it.IsStation ? StationBrush(it) : new SolidColorBrush(Color.FromArgb(0xE8, 0xE6, 0xEC, 0xF5));
+                var sub = it.Ship != null ? it.Ship.Where + (it.Ship.IsMe ? "" : " · " + it.Ship.Age)
+                    : ls.HasValue ? (ls.Value < 0.5 ? "0 Ls · arrival star" : $"{ls.Value:N0} Ls") : it.IsStation ? "distance not known" : "";
+                var kindLine = it.Ship != null ? ShipKindLine(it.Ship) : it.IsStation ? StationTypeName(it.Station) : null;
+                var brush = it == Selected ? Brushes.White : it.IsSmall ? StationBrush(it) : new SolidColorBrush(Color.FromArgb(0xE8, 0xE6, 0xEC, 0xF5));
                 var t0 = kindLine != null ? Charts.Text(kindLine, 10, StationBrush(it), FontWeight.Medium) : null;
                 var t1 = Charts.Text(name, it == Selected ? 13 : 11.5, brush, FontWeight.SemiBold);
                 var t2 = Charts.Text(sub, 10.5, new SolidColorBrush(Color.FromArgb(0xC0, 0xB8, 0xC4, 0xD8)));
                 var width = Math.Max(t1.Width, Math.Max(t2.Width, t0?.Width ?? 0));
                 var height = (t0?.Height ?? 0) + t1.Height + (sub.Length > 0 ? t2.Height : 0);
                 // stations and carriers: type, name and distance stacked above the icon; bodies: beside them
-                var at = it.IsStation
+                var at = it.IsSmall
                     ? new Point(it.Screen.X - width / 2, it.Screen.Y - Math.Max(it.ScreenRadius, 5) - 8 - height)
                     : new Point(it.Screen.X + Math.Max(it.ScreenRadius, 4) * 0.75 + 6, it.Screen.Y - Math.Max(it.ScreenRadius, 4) * 0.75 - 14);
                 var rect = new Rect(at.X - 3, at.Y - 2, width + 8, height + 4);
                 var forced = it == Selected || it == hover;
                 if (!forced && labelRects.Any(r => r.Intersects(rect))) continue;
                 labelRects.Add(rect);
-                if (forced || it.IsStation) ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(forced ? (byte)0xA8 : (byte)0x80, 0x05, 0x06, 0x0B)), null, new RoundedRect(rect, 6));
+                if (forced || it.IsSmall) ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(forced ? (byte)0xA8 : (byte)0x80, 0x05, 0x06, 0x0B)), null, new RoundedRect(rect, 6));
                 else ctx.DrawText(Charts.Text(name, 11.5, new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)), FontWeight.SemiBold), new Point(at.X + 1, at.Y + 1));
 
                 var y = at.Y;

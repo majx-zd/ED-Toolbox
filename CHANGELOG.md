@@ -2,6 +2,14 @@
 
 All notable changes to ED Toolbox 2. Newest first.
 
+## Unreleased
+- **New: Friends on the maps** (Galaxy map → "👥 Friends"):
+  - Friends' ships on the Galaxy map (Friends layer) and in the 3D system map, with "Their ship in 3D ⧉" to open their system and fly to them.
+  - **Live with ED Toolbox friends**: everyone uses the same group code, and ED Toolbox shares your system, station, the body you're at and your spot on the surface as you play. Encrypted with the group code before it leaves your PC; passed on by a free ntfy relay (ntfy.sh, or your group's own server).
+  - **EDSM**: add friends by commander name; their last EDSM position (system and station) is checked every 90 seconds. Their profile must be public, or they give you their EDSM API key.
+  - Members of the Squadron shared folder show up too.
+- **Your ship in the 3D system map**: docked at your station, at your spot on a planet's surface, or near the body you're at, updated live; "◎ My ship" flies to it. New "Ships" filter.
+
 ## 2.2.42
 - **New: 3D system map** (Galaxy map → "System map ⧉", or "3D map ⧉" on any system): an orrery in its own window.
   - Stars, planets, moons, rings, stations, settlements and fleet carriers, each labelled with its distance from the arrival star.
