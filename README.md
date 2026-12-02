@@ -18,6 +18,7 @@ ED Toolbox 2 is a full rewrite of my EDEngineer mod, built with Avalonia and .NE
   - Every engineer with unlock steps, the blueprints they offer, materials per grade and experimental effects.
 - **Outfitting**:
   - A drag-and-drop ship builder with slot rules, and stock vs engineered values.
+  - Templates for every ship (best modules, exploration, hauling, passengers, four mining types, PvE and PvP), stock or fully engineered, and their engineering straight onto the shopping list.
   - Live power, DPS and shield numbers.
   - Stored modules, and a suits & weapons planner.
 - **Exploration**:

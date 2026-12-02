@@ -29,6 +29,8 @@ namespace EDToolbox
         private readonly ComboBox shipBox = new ComboBox { MinWidth = 220, VerticalAlignment = VerticalAlignment.Center };
         private readonly ComboBox savedBox = new ComboBox { MinWidth = 240, VerticalAlignment = VerticalAlignment.Center };
         private readonly TextBox nameBox = Input("Build name", null, 200);
+        private readonly ComboBox templateBox = new ComboBox { MinWidth = 260, VerticalAlignment = VerticalAlignment.Center };
+        private readonly CheckBox engineeredBox = new CheckBox { Content = "Engineered (G5 + experimentals)", VerticalAlignment = VerticalAlignment.Center };
         private readonly ComboBox categoryBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         private readonly ComboBox groupBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         private readonly TextBox searchBox = Input("Search modules");
@@ -66,7 +68,9 @@ namespace EDToolbox
             shipBox.ItemsSource = data.Ships;
             shipBox.SelectionChanged += (s, e) =>
             {
-                if (!refreshing && shipBox.SelectedItem is ShipDef ship) LoadBuild(new Build(data, ship));
+                if (refreshing || !(shipBox.SelectedItem is ShipDef ship)) return;
+                if (templateBox.SelectedItem is Option o && o.Value is BuildTemplate) ApplyTemplate(ship);
+                else LoadBuild(new Build(data, ship));
             };
             nameBox.TextChanged += (s, e) =>
             {
@@ -78,10 +82,25 @@ namespace EDToolbox
                 var loaded = BuildStore.FromSaved(data, saved);
                 if (loaded != null) LoadBuild(loaded);
             };
+            // ready-made loadouts for the selected ship
+            var templates = new List<Option> { new Option { Label = "Templates…" } };
+            templates.AddRange(BuildTemplates.All.Where(t => t.Key != "stock").Select(t => new Option { Label = (t.Category == "General" || t.Name.StartsWith(t.Category) ? "" : t.Category + " · ") + t.Name.Replace("Mining: ", "").Replace("Combat: ", ""), Value = t }));
+            templateBox.ItemsSource = templates;
+            templateBox.SelectedIndex = 0;
+            ToolTip.SetTip(templateBox, "Start from a ready-made loadout for this ship: best modules, exploration, hauling, passengers, the four mining types, PvE and PvP combat");
+            ToolTip.SetTip(engineeredBox, "Plan the usual G5 blueprints and experimental effects for the template's role (materials are listed under \"Materials for this build\")");
+            templateBox.SelectionChanged += (s, e) =>
+            {
+                if (!refreshing) ApplyTemplate();
+            };
+            engineeredBox.IsCheckedChanged += (s, e) =>
+            {
+                if (!refreshing && templateBox.SelectedItem is Option o && o.Value is BuildTemplate) ApplyTemplate();
+            };
             var bar = new WrapPanel();
             foreach (var c in new Control[]
             {
-                shipBox, nameBox, Btn("Save", SaveBuild, BtnKind.Primary), Btn("Stock", () => LoadBuild(new Build(data, build.Ship)), BtnKind.Ghost),
+                shipBox, nameBox, Btn("Save", SaveBuild, BtnKind.Primary), Btn("Stock", () => LoadBuild(new Build(data, build.Ship)), BtnKind.Ghost), templateBox, engineeredBox,
                 Btn("Import my ship", ImportCurrent, BtnKind.Dark, "Load the ship you're flying (from the journal), with its engineering"), savedBox,
                 Btn("Delete", DeleteSaved, BtnKind.Ghost)
             })
@@ -276,9 +295,22 @@ namespace EDToolbox
             Status(notes.Count == 0 ? "Imported your current ship. Rolls inside each grade aren't in the journal, so they're set to best: adjust the sliders if needed." : "Imported with notes: " + string.Join(" ", notes.Take(4)));
         }
 
+        private void ApplyTemplate(ShipDef ship = null)
+        {
+            if (!(templateBox.SelectedItem is Option o) || !(o.Value is BuildTemplate t)) return;
+            ship = ship ?? build.Ship;
+            var notes = new List<string>();
+            var made = BuildTemplates.Create(data, ship, t.Key, engineeredBox.IsChecked == true, notes);
+            LoadBuild(made, true);
+            var text = t.Description;
+            if (!t.CanEngineer && engineeredBox.IsChecked == true) text += " (Engineering doesn't apply to this template.)";
+            if (notes.Count > 0) text += "  ·  " + string.Join(" ", notes.Distinct());
+            Status(text);
+        }
+
         public void ShowBuild(Build b) => LoadBuild(b);
 
-        private void LoadBuild(Build b)
+        private void LoadBuild(Build b, bool fromTemplate = false)
         {
             if (build != null) build.Changed -= OnChanged;
             build = b;
@@ -286,6 +318,7 @@ namespace EDToolbox
             refreshing = true;
             shipBox.SelectedItem = build.Ship;
             nameBox.Text = build.Name;
+            if (!fromTemplate) templateBox.SelectedIndex = 0;
             refreshing = false;
             selectedSlot = null;
             subtitle = $"{build.Ship.Name} · {build.Ship.Manufacturer} · {(build.Ship.Size == 1 ? "small" : build.Ship.Size == 2 ? "medium" : "large")} pad";
@@ -1109,6 +1142,22 @@ namespace EDToolbox
             return p;
         }
 
+        private void AddBuildToShopping()
+        {
+            var inv = Inventory.Instance;
+            if (inv.Blueprints.Count == 0)
+            {
+                Status("The engineering blueprints are still loading: try again in a moment.");
+                return;
+            }
+
+            var missing = new List<string>();
+            var list = BuildShopping.Blueprints(build, inv.Blueprints, missing);
+            foreach (var b in list) inv.AddToShopping(b, 1);
+            Status($"Added {list.Count} blueprint rolls and experimentals to the shopping list (Engineering page)." +
+                   (missing.Count > 0 ? " Not on the list: " + string.Join(", ", missing.Distinct().Take(5)) + "." : ""));
+        }
+
         // ------------------------------------------------------------------ stats
 
         /// <summary>Stat tile: title, gauge (filled against a scale for that stat) with the value, and a note.</summary>
@@ -1188,6 +1237,8 @@ namespace EDToolbox
             else
             {
                 buildMaterials.Children.Add(Kit.Dim("One roll of each grade up to the planned grade, plus experimentals. Higher grades usually need several rolls.", 11.5));
+                buildMaterials.Children.Add(Btn("Add this engineering to the shopping list", AddBuildToShopping, BtnKind.Primary,
+                    "Adds each planned blueprint grade and experimental once to the Engineering page's shopping list, so you can track the materials there"));
                 buildMaterials.Children.Add(MaterialsList(mats));
             }
         }
