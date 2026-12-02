@@ -36,6 +36,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - **Module prices everywhere**; engineered values and in-game size badges on every slot
 - **Ship builder:**
   - Module tiles you drag into slots; size, slot type and shield-mass limits are enforced
+  - Plan view: a blueprint of the ship from above with each slot where it sits (wings, spine, side bays), or the classic list
   - Word search
   - Hover for stock vs engineered values (by grade and experimental)
   - Live changes to power, DPS, shields, jump range and more
