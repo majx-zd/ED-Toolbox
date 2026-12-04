@@ -99,7 +99,7 @@ namespace EDToolbox
                 }
             };
             clock.Start();
-            Live(RefreshAll, f => CommanderTracker.Instance.Changed += f, f => Inventory.Instance.Changed += f, f => LiveJournal.Instance.Changed += f,
+            Live(RefreshAll, f => PickupTracker.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Inventory.Instance.Changed += f, f => LiveJournal.Instance.Changed += f,
                 f => CarrierData.Instance.Changed += f, f => MarketData.Instance.Changed += f, f => CodexData.Instance.Changed += f, f => GameStatistics.Instance.Changed += f, f => LocalSystem.Instance.Changed += f, f => MissionTracker.Instance.Changed += f);
         }
 
@@ -488,6 +488,7 @@ namespace EDToolbox
             new TileInfo { Kind = "market", Name = "Docked market", Description = "Best prices here, what your cargo is worth", Group = "Trade", W = 4, H = 2 },
             new TileInfo { Kind = "mining", Name = "Mining session", Description = "Rocks, refined tons, rate", Group = "Mining", W = 4, H = 2 },
             new TileInfo { Kind = "materials", Name = "Materials", Description = "Storage fill and shopping list", Group = "Engineering", W = 4, H = 2 },
+            new TileInfo { Kind = "collected", Name = "Collected this session", Description = "Materials and cargo picked up since loading the game, and what you have in storage", Group = "Engineering", W = 4, H = 2 },
             new TileInfo { Kind = "shopping", Name = "Shopping list", Description = "What you still need", Group = "Engineering", W = 4, H = 2 },
             new TileInfo { Kind = "missions", Name = "Missions", Description = "Active missions, rewards, expiry, massacre kills", Group = "Commander", W = 4, H = 2 },
             new TileInfo { Kind = "cg", Name = "Community goals", Description = "Running goals, your contribution and tier", Group = "Commander", W = 4, H = 2 },
@@ -511,6 +512,7 @@ namespace EDToolbox
                 case "market": t = new MarketTile(); break;
                 case "mining": t = new MiningTile(); break;
                 case "shopping": t = new ShoppingTile(); break;
+                case "collected": t = new CollectedTile(); break;
                 case "missions": t = new MissionsTile(); break;
                 case "cg": t = new GoalsTile(); break;
                 default: t = new StatTile(); break;
@@ -1039,6 +1041,40 @@ namespace EDToolbox
             Body.Children.Add(Dock(AccentChip($"{needs.Count(n => n.Missing == 0)}/{needs.Count} ready"), H("Shopping list", 14)));
             foreach (var n in needs.Where(n => n.Missing > 0).Take(Math.Max(2, Def.H * 3 - 3)))
                 Body.Children.Add(Meter(n.Entry.Data.Name, n.Progress, $"{n.Have}/{n.Need}", Look.Warn));
+        }
+    }
+
+    public class CollectedTile : TileBase
+    {
+        protected override string Header => "Collected this session";
+        protected override string Sub => "Since you loaded the game, with what you have now";
+        protected override Control HeaderRight => Btn("Open", () => Shell.Instance.Go("engineering"), BtnKind.Ghost);
+
+        public override void Refresh()
+        {
+            Body.Children.Clear();
+            var all = PickupTracker.Instance.Session();
+            if (all.Count == 0)
+            {
+                Body.Children.Add(Empty("Nothing collected yet this session. Materials, data and cargo you pick up show up here.", "◇"));
+                return;
+            }
+
+            var start = PickupTracker.Instance.SessionStart;
+            var chips = new WrapPanel();
+            foreach (var g in all.GroupBy(x => x.Category).OrderBy(g => Array.IndexOf(PickupTracker.Categories, g.Key)))
+                chips.Children.Add(new Border { Margin = new Thickness(0, 0, 6, 4), Child = Chip($"{g.Key} +{g.Sum(x => x.Count):N0}", g.Key == "Commodities" ? Look.WarnSoft : g.Key == "Encoded" ? Look.InfoSoft : Look.AccentSoft, g.Key == "Commodities" ? Look.Warn : g.Key == "Encoded" ? Look.Info : Look.AccentText) });
+            Body.Children.Add(Kit.Dim($"{all.Sum(x => x.Count):N0} items" + (start.HasValue ? " since " + start.Value.ToLocalTime().ToString("HH:mm") : ""), 11.5));
+            Body.Children.Add(chips);
+            foreach (var r in all.Take(Math.Max(3, Def.H * 3 - 1)))
+            {
+                var st = OverlayContent.Storage(r);
+                var label = $"+{r.Count}{(r.Category == "Commodities" ? " t" : "")}  {r.Name}";
+                if (r.Category != "Commodities" && st.Cap > 0)
+                    Body.Children.Add(Meter(label, Math.Min(1, st.Have / (double)st.Cap), $"{st.Have}/{st.Cap}", st.Have >= st.Cap ? Look.Warn : Look.Accent));
+                else
+                    Body.Children.Add(Dock(T(r.Category == "Commodities" ? $"{st.Have} t in hold" : st.Have > 0 ? $"{st.Have} in locker" : "", 12.5, Look.Dim, FontWeight.Normal, false), T(label, 12.5, Look.Text, FontWeight.Normal, false)));
+            }
         }
     }
 

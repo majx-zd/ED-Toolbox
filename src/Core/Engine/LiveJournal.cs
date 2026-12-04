@@ -600,7 +600,7 @@ namespace EDEngineer.Outfitting.Engine
             var end = line.IndexOf('"', i);
             if (end < 0) return false;
             var name = line.Substring(i, end - i);
-            return Array.IndexOf(HandledEvents, name) >= 0 || Array.IndexOf(CommanderTracker.CreditEvents, name) >= 0 || Array.IndexOf(LocalSystem.Events, name) >= 0 || Array.IndexOf(MissionTracker.Events, name) >= 0 || Array.IndexOf(ContactsTracker.Events, name) >= 0;
+            return Array.IndexOf(HandledEvents, name) >= 0 || Array.IndexOf(CommanderTracker.CreditEvents, name) >= 0 || Array.IndexOf(LocalSystem.Events, name) >= 0 || Array.IndexOf(MissionTracker.Events, name) >= 0 || Array.IndexOf(ContactsTracker.Events, name) >= 0 || Array.IndexOf(PickupTracker.Events, name) >= 0;
         }
 
         /// <summary>Re-reads the journals from scratch (e.g. after changing the number of history days).</summary>

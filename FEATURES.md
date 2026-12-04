@@ -115,6 +115,8 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
   - stations, carriers, conflict zones, resource sites, signal sources with time left
 - **Exploration**: bodies worth mapping or sampling (green to do / red done), system value now → up to, next jump.
 - **Surface / exobiology** and **Mining**.
+- **Pickup toast**: a few seconds' note when you collect materials, data, commodities or suit items, with what you now have; pick categories, grade, shopping list or names, duration and lines.
+- **Collected this session**: what you picked up since loading the game next to what's in storage (also an Overview tile).
 - **Customisable**: add, remove and reorder info blocks (fuel, route, cargo, missions, legal, Powerplay, faction, clock…), and hide single details.
 - **Appearance**: 7 themes, 4 layouts, custom colours, **Match HUD colours** slider.
 - **Behaviour**: fade when looking at cockpit panels or maps, stick to the game window, stay on screen, Move/Lock, size and opacity.

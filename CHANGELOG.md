@@ -3,6 +3,9 @@
 All notable changes to ED Toolbox 2. Newest first.
 
 ## Unreleased
+- **New: Pickup toast overlay** (Overlays → Pickup toast): when you collect a material, encoded data, a commodity (mining or scooped canisters) or a suit / weapon material, a small note shows for a few seconds with how many you got and how many you now have (G grade, have / max, FULL, shopping list need). Choose the categories, a minimum grade, only your shopping list or only certain names, how long it stays (2 to 30 s) and how many lines; "Test" shows a pretend pickup to place it.
+- **New: Collected this session overlay**: everything you picked up since loading the game next to what you have in storage, with the same filters. Also a block you can add to any overlay.
+- **New Overview tile: Collected this session** (Engineering group): totals per category and each item with its storage meter.
 - **New: Road to Riches** (Exploration → Road to Riches): a Spansh route through nearby high-value bodies (terraformables, water, ammonia and earth-like worlds) with jump range, radius, max systems, min value, max distance to arrival, mapping, loop and avoid-Thargoids settings. Shows the next stop and its bodies, copies the next system (auto-copy when a system is done) and ticks bodies off from your scans and DSS mapping.
 - **New: Friends on the maps** (Galaxy map → "👥 Friends"):
   - Friends' ships on the Galaxy map (Friends layer) and in the 3D system map, with "Their ship in 3D ⧉" to open their system and fly to them.
