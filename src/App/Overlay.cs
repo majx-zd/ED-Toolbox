@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -169,6 +170,8 @@ namespace EDToolbox
                 if (++ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Any(k => k.StartsWith("contacts.") || k == "x.clock")) Changed();
                 // pickup toasts time out: redraw every second while one is up
                 else if (OverlayContent.ItemsFor(id, Config).Contains("pickups.toast") && (panel.Children.Count > 0 || PickupTracker.Instance.HasRecent)) Changed();
+                // refinery: "+1 t" flash and "x s ago" tick while mining
+                else if (OverlayContent.ItemsFor(id, Config).Contains("mining.refinery") && OverlayContent.RefineryTicking(ticks)) Changed();
             };
             Opened += (s, e) => HookForeground();
             Closed += (s, e) =>
@@ -745,6 +748,8 @@ namespace EDToolbox
             new Block { Key = "mining.session", Owner = MiningId, Name = "Session", Description = "prospected, refined t, t/h, limpets", Draw = p => Mining(p) },
             new Block { Key = "mining.refined", Owner = MiningId, Name = "Refined", Description = "top refined commodities", Draw = p => Mining(p) },
             new Block { Key = "compass.strip", Owner = CompassId, Name = "Compass", Description = "heading tape with degrees (near a planet, outside supercruise), gold marks for nearby places", Draw = p => Compass(p) },
+            new Block { Key = "mining.cargo", Owner = MiningId, Name = "Cargo hold", Description = "tons used, free and total capacity, limpets left, with a fill bar", Draw = p => MiningCargo(p) },
+            new Block { Key = "mining.refinery", Owner = MiningId, Name = "Refinery", Description = "each ton as it's refined, refining speed, what went in the hold lately, time until the hold is full, cargo scoop open/closed. The game doesn't report how full the refinery bins are, so those aren't shown", Draw = p => Refinery(p) },
             new Block { Key = "pickups.toast", Owner = PickupsId, Name = "Pickup toasts", Description = "what you just collected, for a few seconds, with what you now have", Draw = p => PickupToasts(p) },
             // extras: can go on any overlay
             new Block { Key = "x.location", Name = "Location", Description = "system, body or station you're at", Draw = XLocation },
@@ -766,7 +771,7 @@ namespace EDToolbox
             [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
             [ExploreId] = new[] { "explore.next", "explore.summary", "explore.bodies" },
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
-            [MiningId] = new[] { "mining.last", "mining.session", "mining.refined" },
+            [MiningId] = new[] { "mining.last", "mining.cargo", "mining.refinery", "mining.session", "mining.refined" },
             [PickupsId] = new[] { "pickups.toast" },
             [CollectedId] = new[] { "pickups.session" },
             [CompassId] = new[] { "compass.strip" }
@@ -1015,7 +1020,8 @@ namespace EDToolbox
         {
             var st = LiveJournal.Instance.Status;
             if (st?.Cargo == null) return;
-            p.Children.Add(Row("Cargo", $"{st.Cargo:0} t", Dim, Ink, 14));
+            var cap = LiveJournal.Instance.CargoCapacity;
+            p.Children.Add(Row("Cargo", cap > 0 ? $"{st.Cargo:0} / {cap} t · {Math.Max(0, cap - st.Cargo.Value):0} free" : $"{st.Cargo:0} t", Dim, Ink, 14));
         }
 
         private static void XRoute(StackPanel p)
@@ -1558,6 +1564,147 @@ namespace EDToolbox
 
             if (On("mining.refined"))
                 foreach (var kv in m.Refined.OrderByDescending(k => k.Value).Take(3)) p.Children.Add(Line($"   {kv.Value} t {kv.Key}", 12, Ink));
+        }
+
+        // ------------------------------------------------------------------ mining: cargo hold and refinery
+
+        /// <summary>Tons in the hold now: Status.json (updated live) first, else the last Cargo event.</summary>
+        private static (double used, int capacity, int limpets) Hold()
+        {
+            var lj = LiveJournal.Instance;
+            Dictionary<string, int> cargo;
+            int capacity;
+            double? live;
+            lock (lj.Sync)
+            {
+                cargo = lj.Cargo;
+                capacity = lj.CargoCapacity;
+                live = lj.Status?.Cargo;
+            }
+
+            var limpets = cargo != null && cargo.TryGetValue("drones", out var d) ? d : 0;
+            var used = live ?? (cargo?.Values.Sum() ?? 0);
+            return (used, capacity, limpets);
+        }
+
+        /// <summary>A thin fill bar, green → gold → red as it fills.</summary>
+        private static Control FillBar(double fraction)
+        {
+            fraction = Math.Max(0, Math.Min(1, fraction));
+            var brush = fraction >= 0.999 ? Bad : fraction >= 0.9 ? Gold : Good;
+            var g = new Grid { Height = 6, MinWidth = 320, Margin = new Thickness(0, 3, 0, 3), ColumnDefinitions = new ColumnDefinitions($"{fraction.ToString(CultureInfo.InvariantCulture)}*,{(1 - fraction).ToString(CultureInfo.InvariantCulture)}*") };
+            var track = new Border { Background = new SolidColorBrush(Color.FromArgb(0x40, 0x84, 0xA8, 0xB0)), CornerRadius = new CornerRadius(3) };
+            Grid.SetColumnSpan(track, 2);
+            g.Children.Add(track);
+            g.Children.Add(new Border { Background = brush, CornerRadius = new CornerRadius(3) });
+            return g;
+        }
+
+        /// <summary>Cargo hold while mining: used / total, free, limpets.</summary>
+        public static void MiningCargo(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            MiningSession m;
+            lock (lj.Sync) m = lj.Mining;
+            if (m == null) return;
+
+            var (used, capacity, limpets) = Hold();
+            if (capacity <= 0)
+            {
+                p.Children.Add(Row("Cargo", $"{used:0} t", Dim, Ink, 15));
+                p.Children.Add(Line("capacity unknown until the game writes your loadout (board or swap ship)", 11, Dim));
+                return;
+            }
+
+            var free = Math.Max(0, capacity - used);
+            var fraction = used / capacity;
+            p.Children.Add(Row("Cargo", $"{used:0} / {capacity} t", Dim, fraction >= 0.999 ? Bad : fraction >= 0.9 ? Gold : Ink, 15));
+            p.Children.Add(FillBar(fraction));
+            var mined = Math.Max(0, used - limpets);
+            p.Children.Add(Line(free < 0.5 ? "HOLD FULL" + (limpets > 0 ? $"  ·  {limpets} limpets" : "") : $"{free:0} t free  ·  {mined:0} t cargo  ·  {limpets} limpets", free < 0.5 ? 14 : 12, free < 0.5 ? Bad : limpets == 0 ? Gold : Dim, free < 0.5));
+        }
+
+        /// <summary>Should the overlay redraw this second for the refinery block?</summary>
+        public static bool RefineryTicking(int ticks)
+        {
+            var lj = LiveJournal.Instance;
+            DateTime? last;
+            lock (lj.Sync) last = lj.Mining?.RefineLog.LastOrDefault()?.Time;
+            if (last == null) return lj.Mining != null && ticks % 5 == 0;
+            var age = DateTime.UtcNow - last.Value;
+            return age.TotalSeconds < 8 || ticks % 5 == 0;
+        }
+
+        private static string AgoShort(TimeSpan t) => t.TotalSeconds < 60 ? $"{Math.Max(0, t.TotalSeconds):0} s ago" : t.TotalMinutes < 60 ? $"{t.TotalMinutes:0} min ago" : $"{t.TotalHours:0.#} h ago";
+
+        /// <summary>
+        /// What the refinery is doing: every ton as it lands in the hold, how fast, and when the hold will be full.
+        /// The refinery bins' fill levels aren't in the journal or Status.json, so they aren't shown.
+        /// </summary>
+        public static void Refinery(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            List<RefineEvent> log;
+            bool scoop, hardpoints, mining;
+            Dictionary<string, int> cargo;
+            lock (lj.Sync)
+            {
+                mining = lj.Mining != null;
+                log = lj.Mining?.RefineLog.ToList() ?? new List<RefineEvent>();
+                scoop = lj.Status?.CargoScoopDeployed == true;
+                hardpoints = lj.Status?.HardpointsDeployed == true;
+                cargo = lj.Cargo;
+            }
+
+            if (!mining) return;
+            var now = DateTime.UtcNow;
+            var state = (scoop ? "scoop OPEN" : "scoop closed") + (hardpoints ? " · hardpoints out" : "");
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinWidth = 320 };
+            header.Children.Add(Header("Refinery"));
+            var st = new TextBlock { Text = state, FontSize = 12, Foreground = scoop ? Good : Dim, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(st, 1);
+            header.Children.Add(st);
+            p.Children.Add(header);
+
+            var last = log.LastOrDefault();
+            if (last == null)
+            {
+                p.Children.Add(Line("nothing refined yet: scoop fragments to fill a bin", 12, Dim));
+                return;
+            }
+
+            var age = now - last.Time;
+            int Held(RefineEvent r) => cargo != null && r.Key != null && cargo.TryGetValue(r.Key, out var c) ? c : 0;
+            if (age.TotalSeconds < 8)
+            {
+                // the "just refined" flash, like the game's own refinery bin emptying
+                var streak = log.AsEnumerable().Reverse().TakeWhile(r => (now - r.Time).TotalSeconds < 8 && r.Name == last.Name).Count();
+                p.Children.Add(Row($"+{streak} t {last.Name}", $"{Held(last)} t in hold", Good, Good, 18));
+            }
+            else p.Children.Add(Row($"Last: {last.Name}", AgoShort(age), Ink, Dim, 15));
+
+            // speed over the last 10 minutes, and time until the hold is full at that speed
+            var rate = MiningSession.RateOf(log, now, TimeSpan.FromMinutes(10));
+            var (used, capacity, _) = Hold();
+            var parts = new List<string>();
+            if (rate > 0)
+            {
+                parts.Add($"last 10 min: 1 t every {3600 / rate:0} s");
+                parts.Add($"{rate:0} t/h");
+                if (capacity > 0)
+                {
+                    var free = Math.Max(0, capacity - used);
+                    var hours = free / rate;
+                    parts.Add(free < 0.5 ? "hold full" : hours < 1 ? $"full in ~{hours * 60:0} min" : $"full in ~{hours:0.#} h");
+                }
+            }
+            else parts.Add("refining speed after the 2nd ton");
+            p.Children.Add(Line(string.Join("  ·  ", parts), 12, Dim));
+
+            // what went into the hold in the last 10 minutes, per commodity
+            var recent = log.Where(r => now - r.Time < TimeSpan.FromMinutes(10)).GroupBy(r => r.Name).OrderByDescending(g => g.Count()).Take(4).ToList();
+            foreach (var g in recent) p.Children.Add(Row($"   +{g.Count()} t {g.Key}", $"{Held(g.First())} t in hold", Ink, Dim, 12.5));
+            if (recent.Count == 0) p.Children.Add(Line("idle for 10+ min", 12, Gold));
         }
     }
 }

@@ -20,7 +20,7 @@ namespace EDToolbox
             (OverlayContent.ContactsId, "Contacts", "what's around you without opening the contacts panel: ships you targeted, that scanned, interdicted or attacked you or spoke in local; and the system's stations, carriers, conflict zones, resource sites and signal sources with time left", OverlayContent.Target),
             (OverlayContent.ExploreId, "Exploration", "the system's scan progress, the bodies worth mapping or sampling, and the next jump", OverlayContent.Explore),
             (OverlayContent.SrvId, "Surface / exobiology", "sample distances, species and points of interest on the planet", OverlayContent.Srv),
-            (OverlayContent.MiningId, "Mining", "the last prospected asteroid and your mining session", OverlayContent.Mining),
+            (OverlayContent.MiningId, "Mining", "the last prospected asteroid, your cargo hold (used, free, capacity), the refinery as it refines, and your mining session", OverlayContent.Mining),
             (OverlayContent.PickupsId, "Pickup toast", "a short note for a few seconds when you collect materials, data, cargo or suit items, with how many you now have", OverlayContent.PickupToasts),
             (OverlayContent.CollectedId, "Collected this session", "materials and cargo you collected since loading the game, next to what you have in storage", OverlayContent.CollectedSession),
             (OverlayContent.CompassId, "Compass", "a heading tape with degrees at the top of the screen while you fly, drive or walk near a planet (not in supercruise or a jump). Elite only reports your heading near planets, so in rings and deep space it hides itself", OverlayContent.Compass)
