@@ -20,7 +20,9 @@ namespace EDToolbox
             (OverlayContent.ContactsId, "Contacts", "what's around you without opening the contacts panel: ships you targeted, that scanned, interdicted or attacked you or spoke in local; and the system's stations, carriers, conflict zones, resource sites and signal sources with time left", OverlayContent.Target),
             (OverlayContent.ExploreId, "Exploration", "the system's scan progress, the bodies worth mapping or sampling, and the next jump", OverlayContent.Explore),
             (OverlayContent.SrvId, "Surface / exobiology", "sample distances, species and points of interest on the planet", OverlayContent.Srv),
-            (OverlayContent.MiningId, "Mining", "the last prospected asteroid and your mining session", OverlayContent.Mining)
+            (OverlayContent.MiningId, "Mining", "the last prospected asteroid and your mining session", OverlayContent.Mining),
+            (OverlayContent.PickupsId, "Pickup toast", "a short note for a few seconds when you collect materials, data, cargo or suit items, with how many you now have", OverlayContent.PickupToasts),
+            (OverlayContent.CollectedId, "Collected this session", "materials and cargo you collected since loading the game, next to what you have in storage", OverlayContent.CollectedSession)
         };
         private readonly StackPanel[] previews;
         private readonly Border[] frames;
@@ -58,7 +60,7 @@ namespace EDToolbox
                 for (var i = 0; i < frames.Length; i++) OverlayStyle.Decorate(frames[i], null, previews[i]);
                 Fill();
             };
-            Live(Fill, f => LiveJournal.Instance.Changed += f, f => LiveJournal.Instance.StatusChanged += f, f => TargetTracker.Instance.Changed += f, f => OverlayContent.Updated += f);
+            Live(Fill, f => LiveJournal.Instance.Changed += f, f => LiveJournal.Instance.StatusChanged += f, f => TargetTracker.Instance.Changed += f, f => OverlayContent.Updated += f, f => PickupTracker.Instance.Changed += f);
         }
 
         // ------------------------------------------------------------------ appearance
@@ -288,6 +290,8 @@ namespace EDToolbox
                 }, BtnKind.Soft)));
             }
 
+            if (items.Any(k => k.StartsWith("pickups."))) PickupSettings(i, id, c, items.Contains("pickups.toast"));
+
             if (items.Any(k => k.StartsWith("contacts.")))
             {
                 var wrap = new WrapPanel();
@@ -343,6 +347,107 @@ namespace EDToolbox
             }
         }
 
+        /// <summary>Pickup overlays: what to show (categories, grade, shopping list, names), details, and for the toast how long.</summary>
+        private void PickupSettings(int i, string id, OverlayConfig c, bool toast)
+        {
+            void Changed()
+            {
+                OverlayManager.Save();
+                PickupTracker.Instance.ToastSeconds = OverlayManager.Config(OverlayContent.PickupsId).ToastSeconds;
+                OverlayContent.RaiseUpdated();
+                Fill();
+            }
+
+            WrapPanel Chips(string title, IEnumerable<string> names, Func<string, string> tip)
+            {
+                var wrap = new WrapPanel();
+                wrap.Children.Add(new TextBlock { Text = title, Width = 60, FontSize = 12, Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center });
+                foreach (var f in names)
+                {
+                    var on = !c.HiddenFields.Contains(f);
+                    var name = f;
+                    var label = T(f, 11.5, on ? Look.OnActivePill : Look.Dim, FontWeight.Medium, false);
+                    var tap = new Tap { Child = label, CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 4), Normal = Look.Surface2, ActiveBrush = Look.ActivePill, Active = on, Margin = new Thickness(0, 0, 5, 5) };
+                    ToolTip.SetTip(tap, (on ? "Shown: click to hide" : "Hidden: click to show") + (tip(f) != null ? ". " + tip(f) : ""));
+                    tap.Click += () =>
+                    {
+                        if (!c.HiddenFields.Remove(name)) c.HiddenFields.Add(name);
+                        Changed();
+                        BuildContents(i);
+                    };
+                    wrap.Children.Add(tap);
+                }
+
+                return wrap;
+            }
+
+            var p = contents[i];
+            p.Children.Add(T(toast ? "Which pickups" : "Which items", 13, Look.Text, FontWeight.SemiBold, false));
+            p.Children.Add(Chips("Show", PickupTracker.Categories, f => f == "Encoded" ? "Encoded data from scans" : f == "Commodities" ? "Refined by mining or scooped canisters" : f == "Odyssey" ? "Suit and weapon materials picked up on foot" : null));
+            p.Children.Add(Chips("Details", OverlayContent.PickupFields, f => f == "Storage" ? "How many you now have, of the most you can carry" : f == "Grade" ? "Material grade G1 to G5" : "Have / need when it's on your shopping list"));
+
+            var grade = new ComboBox { MinWidth = 150 };
+            foreach (var g in new[] { "All grades", "Grade 2 and up", "Grade 3 and up", "Grade 4 and up", "Grade 5 only" }) grade.Items.Add(new ComboBoxItem { Content = g });
+            grade.SelectedIndex = Math.Max(0, Math.Min(4, c.MinGrade - 1));
+            ToolTip.SetTip(grade, "Materials below this grade are left out (commodities and suit items have no grade and are left out too when a grade is picked)");
+            grade.SelectionChanged += (s, e) =>
+            {
+                c.MinGrade = grade.SelectedIndex <= 0 ? 0 : grade.SelectedIndex + 1;
+                Changed();
+            };
+            var shopping = new CheckBox { Content = "Only my shopping list", IsChecked = c.OnlyShopping, VerticalAlignment = VerticalAlignment.Center };
+            shopping.IsCheckedChanged += (s, e) =>
+            {
+                c.OnlyShopping = shopping.IsChecked == true;
+                Changed();
+            };
+            var names = Input("Only these, e.g. arsenic, painite", c.ItemFilter, 300);
+            names.TextChanged += (s, e) =>
+            {
+                c.ItemFilter = string.IsNullOrWhiteSpace(names.Text) ? null : names.Text.Trim();
+                Changed();
+            };
+            var filters = new WrapPanel();
+            foreach (var x in new Control[] { grade, shopping, names })
+            {
+                x.Margin = new Thickness(0, 0, 12, 6);
+                filters.Children.Add(x);
+            }
+
+            p.Children.Add(filters);
+            if (!toast) return;
+
+            var secs = new Slider { Minimum = 2, Maximum = 30, Value = c.ToastSeconds, Width = 160, TickFrequency = 1, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center };
+            var secsText = T($"{c.ToastSeconds:0} s", 12.5, Look.Text, FontWeight.SemiBold, false);
+            secsText.VerticalAlignment = VerticalAlignment.Center;
+            secs.ValueChanged += (s, e) =>
+            {
+                c.ToastSeconds = Math.Round(secs.Value);
+                secsText.Text = $"{c.ToastSeconds:0} s";
+                Changed();
+            };
+            var lines = new Slider { Minimum = 1, Maximum = 8, Value = c.ToastLines, Width = 110, TickFrequency = 1, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center };
+            var linesText = T($"{c.ToastLines}", 12.5, Look.Text, FontWeight.SemiBold, false);
+            linesText.VerticalAlignment = VerticalAlignment.Center;
+            lines.ValueChanged += (s, e) =>
+            {
+                c.ToastLines = (int)Math.Round(lines.Value);
+                linesText.Text = $"{c.ToastLines}";
+                Changed();
+            };
+            var test = Btn("Test", () => PickupTracker.Instance.Test(), BtnKind.Soft, "Shows a pretend pickup in game, to check where the toast sits and how long it stays");
+            var row = new WrapPanel();
+            foreach (var x in new Control[] { T("Show for", 12.5, Look.Dim, FontWeight.Medium, false), secs, secsText, T("At most", 12.5, Look.Dim, FontWeight.Medium, false), lines, linesText, test })
+            {
+                x.Margin = new Thickness(0, 0, 10, 6);
+                x.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(x);
+            }
+
+            p.Children.Add(T("Toast", 13, Look.Text, FontWeight.SemiBold, false));
+            p.Children.Add(row);
+        }
+
         private void Fill()
         {
             for (var i = 0; i < overlays.Length; i++)
@@ -351,14 +456,14 @@ namespace EDToolbox
                 p.Children.Clear();
                 try
                 {
-                    OverlayContent.Compose(overlays[i].id, OverlayManager.Config(overlays[i].id), p);
+                    OverlayContent.ComposeSample(overlays[i].id, OverlayManager.Config(overlays[i].id), p);
                 }
                 catch (Exception ex)
                 {
                     p.Children.Add(OverlayContent.Line("error: " + ex.Message, 11, OverlayWindow.InkBad));
                 }
 
-                if (p.Children.Count == 0) p.Children.Add(OverlayContent.Line(overlays[i].id == OverlayContent.TargetId ? "Nothing targeted. Lock a ship, station or body in game." : overlays[i].id == OverlayContent.ContactsId ? "No contacts yet: jump into a system and its signals show up here." : "Nothing to show right now (the overlay hides itself).", 12, OverlayWindow.InkDim));
+                if (p.Children.Count == 0) p.Children.Add(OverlayContent.Line(overlays[i].id == OverlayContent.TargetId ? "Nothing targeted. Lock a ship, station or body in game." : overlays[i].id == OverlayContent.ContactsId ? "No contacts yet: jump into a system and its signals show up here." : overlays[i].id == OverlayContent.CollectedId ? "Nothing collected yet this session (or all of it is filtered out)." : "Nothing to show right now (the overlay hides itself).", 12, OverlayWindow.InkDim));
             }
         }
     }

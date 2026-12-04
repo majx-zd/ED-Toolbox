@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using EDEngineer.Models.Utils;
 using EDEngineer.Outfitting.Engine;
 using Newtonsoft.Json;
 using static EDToolbox.Kit;
@@ -41,6 +42,23 @@ namespace EDToolbox
 
         /// <summary>Details switched off (e.g. "Shipyard", "Faction").</summary>
         public List<string> HiddenFields { get; set; } = new List<string>();
+
+        // ---- pickup toast (the "pickups" overlay)
+
+        /// <summary>Seconds a pickup toast stays on screen.</summary>
+        public double ToastSeconds { get; set; } = 5;
+
+        /// <summary>Most toasts shown at once.</summary>
+        public int ToastLines { get; set; } = 4;
+
+        /// <summary>Materials below this grade are not shown (0 = all). Commodities and Odyssey items have no grade.</summary>
+        public int MinGrade { get; set; }
+
+        /// <summary>Only things on your shopping list.</summary>
+        public bool OnlyShopping { get; set; }
+
+        /// <summary>Only these items (comma separated, part of the name is enough); empty = everything.</summary>
+        public string ItemFilter { get; set; }
     }
 
     /// <summary>
@@ -149,6 +167,8 @@ namespace EDToolbox
                 Housekeeping();
                 // signal sources count down and ships age out: redraw contacts every few seconds
                 if (++ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Any(k => k.StartsWith("contacts.") || k == "x.clock")) Changed();
+                // pickup toasts time out: redraw every second while one is up
+                else if (OverlayContent.ItemsFor(id, Config).Contains("pickups.toast") && (panel.Children.Count > 0 || PickupTracker.Instance.HasRecent)) Changed();
             };
             Opened += (s, e) => HookForeground();
             Closed += (s, e) =>
@@ -161,6 +181,8 @@ namespace EDToolbox
                 TargetTracker.Instance.Changed -= Changed;
                 ContactsTracker.Instance.Changed -= Changed;
                 OverlayContent.Updated -= Changed;
+                PickupTracker.Instance.Changed -= Changed;
+                Inventory.Instance.Changed -= Changed;
                 OverlayStyle.Changed -= Restyle;
             };
             LiveJournal.Instance.Changed += Changed;
@@ -168,6 +190,8 @@ namespace EDToolbox
             TargetTracker.Instance.Changed += Changed;
             ContactsTracker.Instance.Changed += Changed;
             OverlayContent.Updated += Changed;
+            PickupTracker.Instance.Changed += Changed;
+            Inventory.Instance.Changed += Changed;
             OverlayStyle.Changed += Restyle;
             Refresh();
         }
@@ -359,6 +383,9 @@ namespace EDToolbox
             var width = Math.Max(300, (int)(Bounds.Width * (Screens?.Primary?.Scaling ?? 1)));
             // contacts sit on the left, like the game's contacts panel; the rest stack on the right
             if (id == OverlayContent.ContactsId) return new PixelPoint(area.X + 40, area.Y + (int)(area.Height * 0.18));
+            // pickup toasts: in the middle, below the crosshair; collected list: on the left under contacts
+            if (id == OverlayContent.PickupsId) return new PixelPoint(area.X + Math.Max(0, (area.Width - width) / 2), area.Y + (int)(area.Height * 0.64));
+            if (id == OverlayContent.CollectedId) return new PixelPoint(area.X + 40, area.Y + (int)(area.Height * 0.58));
             var slot = id == OverlayContent.TargetId ? 0 : id == OverlayContent.ExploreId ? 1 : id == OverlayContent.SrvId ? 2 : 3;
             return new PixelPoint(Math.Max(area.X, area.Right - width - 40), area.Y + (int)(area.Height * (0.08 + 0.22 * slot)));
         }
@@ -545,7 +572,7 @@ namespace EDToolbox
         {
             _ = OverlayStyle.Theme; // load the saved colours before the first overlay opens
             // overlays saved on top of each other (2.2.35 put every off-screen overlay in the same spot): give each its own place
-            var ids = new[] { OverlayContent.TargetId, OverlayContent.ExploreId, OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ContactsId };
+            var ids = new[] { OverlayContent.TargetId, OverlayContent.ExploreId, OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId };
             for (var a = 0; a < ids.Length; a++)
             for (var b = 0; b < a; b++)
             {
@@ -559,7 +586,8 @@ namespace EDToolbox
             }
 
             Save();
-            foreach (var id in new[] { OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ExploreId, OverlayContent.TargetId, OverlayContent.ContactsId })
+            PickupTracker.Instance.ToastSeconds = Config(OverlayContent.PickupsId).ToastSeconds;
+            foreach (var id in new[] { OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ExploreId, OverlayContent.TargetId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId })
             {
                 var oid = id;
                 Register(oid, p => OverlayContent.Compose(oid, Config(oid), p));
@@ -680,7 +708,7 @@ namespace EDToolbox
     /// <summary>What the overlays show. An empty panel hides the overlay.</summary>
     public static class OverlayContent
     {
-        public const string SrvId = "srv", MiningId = "mining", ExploreId = "explore", TargetId = "target", ContactsId = "contacts";
+        public const string SrvId = "srv", MiningId = "mining", ExploreId = "explore", TargetId = "target", ContactsId = "contacts", PickupsId = "pickups", CollectedId = "collected";
 
         // ------------------------------------------------------------------ composition: blocks you can add, remove and reorder
 
@@ -714,6 +742,7 @@ namespace EDToolbox
             new Block { Key = "mining.last", Owner = MiningId, Name = "Last asteroid", Description = "verdict, content, motherlode, % left", Draw = p => Mining(p) },
             new Block { Key = "mining.session", Owner = MiningId, Name = "Session", Description = "prospected, refined t, t/h, limpets", Draw = p => Mining(p) },
             new Block { Key = "mining.refined", Owner = MiningId, Name = "Refined", Description = "top refined commodities", Draw = p => Mining(p) },
+            new Block { Key = "pickups.toast", Owner = PickupsId, Name = "Pickup toasts", Description = "what you just collected, for a few seconds, with what you now have", Draw = p => PickupToasts(p) },
             // extras: can go on any overlay
             new Block { Key = "x.location", Name = "Location", Description = "system, body or station you're at", Draw = XLocation },
             new Block { Key = "x.fuel", Name = "Fuel & jump", Description = "fuel left, reservoir, jump range", Draw = XFuel },
@@ -724,7 +753,8 @@ namespace EDToolbox
             new Block { Key = "x.missions", Name = "Missions", Description = "active missions, next to expire, massacre kills", Draw = XMissions },
             new Block { Key = "x.powerplay", Name = "Powerplay", Description = "your power, rank and merits", Draw = XPowerplay },
             new Block { Key = "x.faction", Name = "System faction", Description = "controlling faction, state, your reputation", Draw = XFaction },
-            new Block { Key = "x.clock", Name = "Clock", Description = "local time and game time (UTC)", Draw = XClock }
+            new Block { Key = "x.clock", Name = "Clock", Description = "local time and game time (UTC)", Draw = XClock },
+            new Block { Key = "pickups.session", Name = "Collected this session", Description = "materials and cargo picked up since you loaded the game, and what you have in storage", Draw = p => CollectedSession(p) }
         };
 
         public static readonly Dictionary<string, string[]> Defaults = new Dictionary<string, string[]>
@@ -733,8 +763,13 @@ namespace EDToolbox
             [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
             [ExploreId] = new[] { "explore.next", "explore.summary", "explore.bodies" },
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
-            [MiningId] = new[] { "mining.last", "mining.session", "mining.refined" }
+            [MiningId] = new[] { "mining.last", "mining.session", "mining.refined" },
+            [PickupsId] = new[] { "pickups.toast" },
+            [CollectedId] = new[] { "pickups.session" }
         };
+
+        /// <summary>Details of the pickup blocks you can switch off one by one.</summary>
+        public static readonly string[] PickupFields = { "Storage", "Grade", "Shopping list" };
 
         /// <summary>Details of the Target block you can switch off one by one.</summary>
         public static readonly (string Group, string[] Fields)[] TargetFields =
@@ -806,6 +841,117 @@ namespace EDToolbox
             return span.TotalSeconds <= 0 ? "gone" : span.TotalMinutes >= 60 ? $"{(int)span.TotalHours}h {span.Minutes}m" : $"{(int)span.TotalMinutes}:{span.Seconds:00}";
         }
 
+        // ------------------------------------------------------------------ pickups
+
+        [ThreadStatic] private static OverlayConfig composing;
+        [ThreadStatic] private static bool sample;
+
+        /// <summary>What you have of a picked-up thing: count, storage cap (0 = none), grade (0 = none), shopping need (0 = not on the list).</summary>
+        public static (int Have, int Cap, int Grade, int Need) Storage(Pickup p)
+        {
+            if (p.Category == "Commodities")
+            {
+                var lj = LiveJournal.Instance;
+                var cargo = lj.Cargo;
+                return (cargo != null && cargo.TryGetValue(p.Key, out var c) ? c : 0, lj.CargoCapacity, 0, 0);
+            }
+
+            var entry = Inventory.Instance.Entries().FirstOrDefault(e => string.Equals(e.Data.FormattedName, p.Key, StringComparison.OrdinalIgnoreCase))
+                        ?? Inventory.Instance.Entries().FirstOrDefault(e => string.Equals(e.Data.Name, p.Name, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return (0, 0, 0, 0);
+            var need = Inventory.Instance.ShoppingNeeds().FirstOrDefault(n => n.Entry == entry)?.Need ?? 0;
+            var odyssey = entry.Data.Kind == EDEngineer.Models.Kind.OdysseyIngredient;
+            return (Math.Max(0, entry.Count), odyssey ? 0 : entry.Data.MaximumCapacity, odyssey ? 0 : entry.Data.Rarity.Rank() ?? 0, need);
+        }
+
+        /// <summary>Does this pickup pass the overlay's filters (categories, grade, shopping list, item names)?</summary>
+        public static bool Wanted(Pickup p, OverlayConfig c, (int Have, int Cap, int Grade, int Need) st)
+        {
+            if (c == null) return true;
+            if (c.HiddenFields != null && c.HiddenFields.Contains(p.Category)) return false;
+            if (c.MinGrade > 0 && st.Grade > 0 && st.Grade < c.MinGrade) return false;
+            if (c.MinGrade > 0 && st.Grade == 0 && (p.Category == "Raw" || p.Category == "Manufactured" || p.Category == "Encoded")) return false;
+            if (c.OnlyShopping && st.Need == 0) return false;
+            var words = (c.ItemFilter ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(w => w.Trim()).Where(w => w.Length > 0).ToList();
+            if (words.Count > 0 && !words.Any(w => (p.Name ?? "").IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0 || p.Key.IndexOf(w.Replace(" ", ""), StringComparison.OrdinalIgnoreCase) >= 0)) return false;
+            return true;
+        }
+
+        private static string StorageText((int Have, int Cap, int Grade, int Need) st, string category)
+        {
+            var parts = new List<string>();
+            if (Field("Grade") && st.Grade > 0) parts.Add("G" + st.Grade);
+            if (Field("Storage"))
+            {
+                if (st.Cap > 0) parts.Add(category == "Commodities" ? $"{st.Have} t in hold" : $"{st.Have}/{st.Cap}");
+                else if (st.Have > 0) parts.Add(category == "Commodities" ? $"{st.Have} t in hold" : $"{st.Have} in locker");
+            }
+
+            if (Field("Shopping list") && st.Need > 0) parts.Add($"list {Math.Min(st.Have, st.Need)}/{st.Need}");
+            return string.Join(" · ", parts);
+        }
+
+        private static IBrush StorageBrush((int Have, int Cap, int Grade, int Need) st, string category) =>
+            category != "Commodities" && st.Cap > 0 && st.Have >= st.Cap ? Gold : st.Need > 0 && st.Have >= st.Need ? Good : Dim;
+
+        /// <summary>The pickup toast: what you just collected, newest on top.</summary>
+        public static void PickupToasts(StackPanel p)
+        {
+            var c = composing ?? OverlayManager.Config(PickupsId);
+            var seconds = Math.Max(1, c.ToastSeconds);
+            var list = PickupTracker.Instance.Recent(seconds);
+            if (list.Count == 0 && sample)
+            {
+                // the settings page preview: the last things you picked up, or an example
+                list = PickupTracker.Instance.Session().Take(3).ToList();
+                if (list.Count == 0) list.Add(new Pickup { Key = "iron", Name = "Iron", Category = "Raw", Count = 3 });
+            }
+
+            var shown = 0;
+            foreach (var r in list)
+            {
+                if (shown >= Math.Max(1, c.ToastLines)) break;
+                var st = Storage(r);
+                if (!Wanted(r, c, st)) continue;
+                var full = r.Category != "Commodities" && st.Cap > 0 && st.Have >= st.Cap;
+                var name = (r.Category == "Commodities" ? $"+{r.Count} t  " : $"+{r.Count}  ") + r.Name;
+                var right = (full && Field("Storage") ? "FULL · " : "") + StorageText(st, r.Category);
+                p.Children.Add(Row(name, right, Good, StorageBrush(st, r.Category), 16));
+                shown++;
+            }
+        }
+
+        /// <summary>Everything collected this game session, with what you have in storage.</summary>
+        public static void CollectedSession(StackPanel p)
+        {
+            var c = composing;
+            var all = PickupTracker.Instance.Session();
+            var rows = new List<(Pickup r, (int Have, int Cap, int Grade, int Need) st)>();
+            foreach (var r in all)
+            {
+                var st = Storage(r);
+                if (!Wanted(r, c, st)) continue;
+                rows.Add((r, st));
+            }
+
+            if (rows.Count == 0) return;
+            var start = PickupTracker.Instance.SessionStart;
+            p.Children.Add(Header($"Collected: {rows.Sum(x => x.r.Count):N0}" + (start.HasValue ? " · since " + start.Value.ToLocalTime().ToString("HH:mm") : "")));
+            const int lines = 10;
+            foreach (var (r, st) in rows.Take(lines))
+                p.Children.Add(Row((r.Category == "Commodities" ? $"+{r.Count} t  " : $"+{r.Count}  ") + r.Name, StorageText(st, r.Category), Ink, StorageBrush(st, r.Category), 14));
+            if (rows.Count > lines) p.Children.Add(Line($"   +{rows.Count - lines} more", 11, Dim));
+        }
+
+        /// <summary>The settings page preview of the pickup toast (shows an example when nothing was just collected).</summary>
+        public static void ComposeSample(string id, OverlayConfig c, StackPanel p)
+        {
+            var old = sample;
+            sample = true;
+            try { Compose(id, c, p); }
+            finally { sample = old; }
+        }
+
         public static List<string> ItemsFor(string id, OverlayConfig c) => c.Items ?? (Defaults.TryGetValue(id, out var d) ? d.ToList() : new List<string>());
 
         /// <summary>Draws an overlay from its chosen blocks, in order.</summary>
@@ -813,6 +959,8 @@ namespace EDToolbox
         {
             var oldOnly = only;
             var oldHidden = hidden;
+            var oldComposing = composing;
+            composing = c;
             hidden = c.HiddenFields != null && c.HiddenFields.Count > 0 ? new HashSet<string>(c.HiddenFields) : null;
             try
             {
@@ -832,6 +980,7 @@ namespace EDToolbox
             {
                 only = oldOnly;
                 hidden = oldHidden;
+                composing = oldComposing;
             }
         }
 
