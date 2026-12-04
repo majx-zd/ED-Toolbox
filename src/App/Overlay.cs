@@ -65,11 +65,28 @@ namespace EDToolbox
 
         /// <summary>Your Powerplay bounty payout bonus in %; null = estimate it from your power and rank.</summary>
         public int? BountyBonus { get; set; }
+
+        // ---- VR (SteamVR overlay panel; null = the overlay's default spot)
+
+        /// <summary>Metres right (+) / left (-) of your head.</summary>
+        public double? VrX { get; set; }
+
+        /// <summary>Metres above (+) / below (-) your eyes, for the panel's top edge.</summary>
+        public double? VrY { get; set; }
+
+        /// <summary>Metres in front of you.</summary>
+        public double? VrDistance { get; set; }
+
+        /// <summary>1 = 1000 overlay pixels per metre.</summary>
+        public double? VrSize { get; set; }
+
+        /// <summary>Stays in the same spot of your view instead of a fixed spot in the cockpit.</summary>
+        public bool VrFollowHead { get; set; }
     }
 
     /// <summary>
-    /// Transparent, always-on-top, click-through window over the game (Elite in Borderless or Windowed mode; VR headsets
-    /// don't show desktop windows). "Move" makes it draggable; position, size and opacity are remembered.
+    /// Transparent, always-on-top, click-through window over the game (Elite in Borderless or Windowed mode). In VR mode the
+    /// same content is also drawn into a SteamVR overlay panel (see VrOverlays). "Move" makes it draggable; position, size and opacity are remembered.
     /// </summary>
     public class OverlayWindow : Window
     {
@@ -183,6 +200,7 @@ namespace EDToolbox
             Opened += (s, e) => HookForeground();
             Closed += (s, e) =>
             {
+                VrOverlays.Remove(id);
                 if (foregroundHook != IntPtr.Zero && OperatingSystem.IsWindows()) UnhookWinEvent(foregroundHook);
                 foregroundHook = IntPtr.Zero;
                 timer.Stop();
@@ -289,7 +307,7 @@ namespace EDToolbox
         public void SetOpacity(double opacity)
         {
             Config.Opacity = opacity;
-            Opacity = opacity;
+            Housekeeping();
         }
 
         private IntPtr Handle => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
@@ -326,7 +344,29 @@ namespace EDToolbox
             }
 
             Housekeeping();
+            RenderVr();
         }
+
+        private bool vrPending;
+
+        /// <summary>Sends the new look to the headset once the layout has caught up with the content.</summary>
+        public void RenderVr()
+        {
+            if (!VrOverlays.Connected || vrPending) return;
+            vrPending = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                vrPending = false;
+                if (!IsVisible) return;
+                VrOverlays.Render(id, Config, frame);
+                Housekeeping();
+            }, DispatcherPriority.Background);
+        }
+
+        /// <summary>Re-applies the VR panel's position and size after a settings change.</summary>
+        public void MoveVr() => VrOverlays.Move(id, Config);
+
+        public void Redraw() => Ui(Refresh);
 
         private bool EliteInFront()
         {
@@ -484,9 +524,14 @@ namespace EDToolbox
                 else Hide();
             }
 
+            var away = !moving && GameLooksAway();
+            VrOverlays.Visibility(id, show, away ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity)));
+            // in the headset only: keep the window (it holds the layout we draw from) but don't paint it on the monitor
+            var monitorOpacity = VrOverlays.HideOnMonitor && !moving ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity));
+            if (Math.Abs(Opacity - monitorOpacity) > 0.001) Opacity = monitorOpacity;
             if (!show) return;
             // fade with the HUD instead of hanging in front of a panel you turned to
-            scaler.Opacity = !moving && GameLooksAway() ? 0 : 1;
+            scaler.Opacity = away ? 0 : 1;
             FollowGame();
             KeepOnScreen();
             KeepOnTop(false);
@@ -582,6 +627,12 @@ namespace EDToolbox
 
         public static OverlayWindow Window(string id) => windows.TryGetValue(id, out var w) ? w : null;
 
+        /// <summary>Redraws every open overlay (VR connected or gone, monitor copies on or off).</summary>
+        public static void RefreshAll()
+        {
+            foreach (var w in windows.Values.ToList()) w.Redraw();
+        }
+
         public static void RegisterAll()
         {
             _ = OverlayStyle.Theme; // load the saved colours before the first overlay opens
@@ -606,6 +657,8 @@ namespace EDToolbox
                 var oid = id;
                 Register(oid, p => OverlayContent.Compose(oid, Config(oid), p));
             }
+
+            if (!App.Headless) VrOverlays.Start();
         }
 
         public static void Register(string id, Action<StackPanel> fill)
@@ -715,7 +768,66 @@ namespace EDToolbox
                 row.Children.Add(c);
             }
 
-            return Card(Cols("Auto,*", 24, title, row), 16);
+            var vr = VrRow(id, config, Label);
+            return Card(V(8, Cols("Auto,*", 24, title, row), vr), 16);
+        }
+
+        /// <summary>Where the overlay floats in the headset; only shown while VR mode is on.</summary>
+        private static Control VrRow(string id, OverlayConfig config, Func<string, Control> label)
+        {
+            var place = VrOverlays.Place(id, config);
+            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            Slider Slide(double min, double max, double value, string tip, Action<double> set)
+            {
+                var sl = new Slider { Minimum = min, Maximum = max, Value = value, Width = 100, VerticalAlignment = VerticalAlignment.Center };
+                ToolTip.SetTip(sl, tip);
+                sl.ValueChanged += (s, e) =>
+                {
+                    set(Math.Round(sl.Value, 3));
+                    Window(id)?.MoveVr();
+                    Save();
+                };
+                return sl;
+            }
+
+            var x = Slide(-1.0, 1.0, place.X, "Left / right of your head, in metres", v => config.VrX = v);
+            var y = Slide(-0.7, 0.7, place.Y, "Above / below your eyes, in metres (the panel's top edge)", v => config.VrY = v);
+            var dist = Slide(0.3, 2.0, place.Distance, "How far in front of you, in metres", v => config.VrDistance = v);
+            var size = Slide(0.4, 2.5, place.Size, "Panel size in the headset (separate from the monitor size)", v => config.VrSize = v);
+            var head = new CheckBox { Content = "Follow my head", IsChecked = config.VrFollowHead, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(head, "Off: the panel stays put in the cockpit, like the game's own panels. On: it stays in the same spot of your view wherever you look.");
+            head.IsCheckedChanged += (s, e) =>
+            {
+                config.VrFollowHead = head.IsChecked == true;
+                Window(id)?.MoveVr();
+                Save();
+            };
+            var reset = Btn("Default spot", () =>
+            {
+                config.VrX = config.VrY = config.VrDistance = config.VrSize = null;
+                config.VrFollowHead = false;
+                var d = VrOverlays.DefaultPlace(id);
+                x.Value = d.X;
+                y.Value = d.Y;
+                dist.Value = d.Distance;
+                size.Value = d.Size;
+                head.IsChecked = false;
+                config.VrX = config.VrY = config.VrDistance = config.VrSize = null;
+                Window(id)?.MoveVr();
+                Save();
+            }, BtnKind.Ghost);
+            var tag = T("VR", 12, Look.Accent, FontWeight.Bold, false);
+            tag.VerticalAlignment = VerticalAlignment.Center;
+            foreach (var c in new[] { tag, label("Left/right"), x, label("Up/down"), y, label("Distance"), dist, label("Size"), size, head, reset })
+            {
+                c.Margin = new Thickness(0, 2, 12, 2);
+                row.Children.Add(c);
+            }
+
+            row.IsVisible = VrOverlays.Settings.Enabled;
+            VrOverlays.StatusChanged += () => Ui(() => row.IsVisible = VrOverlays.Settings.Enabled);
+            return row;
         }
     }
 

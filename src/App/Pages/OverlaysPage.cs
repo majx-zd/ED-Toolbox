@@ -31,7 +31,48 @@ namespace EDToolbox
         private readonly StackPanel appearance = new StackPanel { Spacing = 12 };
 
         public override string Title => "Overlays";
-        public override string Subtitle => "Shown over Elite in Borderless or Windowed mode. Move unlocks dragging; Lock makes it click-through again.";
+        public override string Subtitle => "Shown over Elite in Borderless or Windowed mode, or in your headset with VR mode. Move unlocks dragging; Lock makes it click-through again.";
+
+        // ------------------------------------------------------------------ VR
+
+        private static Control VrCard()
+        {
+            var s = VrOverlays.Settings;
+            var on = new ToggleSwitch { IsChecked = s.Enabled, OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
+            var status = T(VrOverlays.Status, 12.5, Look.Dim, FontWeight.Medium, false);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            var monitor = new CheckBox { Content = "Also show on the monitor", IsChecked = s.ShowOnMonitor, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(monitor, "Off: while SteamVR is connected the overlays only appear in the headset");
+            on.IsCheckedChanged += (o, e) => VrOverlays.SetEnabled(on.IsChecked == true);
+            monitor.IsCheckedChanged += (o, e) =>
+            {
+                VrOverlays.Settings.ShowOnMonitor = monitor.IsChecked == true;
+                VrOverlays.Save();
+                OverlayManager.RefreshAll();
+            };
+
+            void Paint()
+            {
+                status.Text = VrOverlays.Status;
+                status.Foreground = VrOverlays.Connected ? OverlayWindow.InkGood : Look.Dim;
+                monitor.IsVisible = VrOverlays.Settings.Enabled;
+            }
+
+            Paint();
+            VrOverlays.StatusChanged += () => Ui(Paint);
+
+            var help = Kit.Dim("Draws every overlay that is switched on as a panel in your headset, using SteamVR's overlay system. Works with any headset "
+                + "as long as Elite runs through SteamVR (if Steam asks how to launch, pick SteamVR mode). Oculus / Meta mode can't show them. "
+                + "Panels sit in the cockpit relative to your seat: recentre your view in Elite (or SteamVR) and they come with you. "
+                + "Each overlay below gets VR sliders for its spot, distance and size; they move live, so you can tune them with the headset on "
+                + "(the SteamVR dashboard shows your desktop).", 11.5);
+            help.TextWrapping = TextWrapping.Wrap;
+            help.MaxWidth = 760;
+            help.HorizontalAlignment = HorizontalAlignment.Left;
+            var head = Hz(12, T("VR mode (SteamVR)", 14, Look.Text, FontWeight.SemiBold, false), on, status);
+            head.VerticalAlignment = VerticalAlignment.Center;
+            return Card(V(8, head, help, monitor), 16);
+        }
 
         public OverlaysPage()
         {
@@ -39,6 +80,7 @@ namespace EDToolbox
             frames = new Border[overlays.Length];
             contents = new StackPanel[overlays.Length];
             body.Children.Add(Card(appearance, 20));
+            body.Children.Add(VrCard());
             for (var i = 0; i < overlays.Length; i++)
             {
                 var o = overlays[i];

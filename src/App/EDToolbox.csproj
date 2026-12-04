@@ -22,5 +22,7 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.23" />
     <ProjectReference Include="../Core/EDToolbox.Core.csproj" />
     <EmbeddedResource Include="Resources/hud_preview.png" LogicalName="EDToolbox.hud_preview.png" />
+    <!-- SteamVR runtime loader (BSD 3-Clause, ValveSoftware/openvr), unpacked at run time by VrOverlays -->
+    <EmbeddedResource Include="VR/openvr_api.dll" LogicalName="EDToolbox.openvr_api.dll" />
   </ItemGroup>
 </Project>

@@ -119,6 +119,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - **Collected this session**: what you picked up since loading the game next to what's in storage (also an Overview tile).
 - **Customisable**: add, remove and reorder info blocks (fuel, route, cargo, missions, legal, Powerplay, faction, clock…), and hide single details.
 - **Appearance**: 7 themes, 4 layouts, custom colours, **Match HUD colours** slider.
+- **VR mode**: the overlays as panels in your headset through SteamVR (any headset, Elite in SteamVR mode), each with its own spot, distance and size, fixed in the cockpit or following your head.
 - **Behaviour**: fade when looking at cockpit panels or maps, stick to the game window, stay on screen, Move/Lock, size and opacity.
 
 ## Commander

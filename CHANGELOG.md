@@ -3,6 +3,7 @@
 All notable changes to ED Toolbox 2. Newest first.
 
 ## Unreleased
+- **New: VR mode for overlays** (Overlays → VR mode): every overlay you have switched on also floats as a panel in your headset, through SteamVR's overlay system (any headset, with Elite running through SteamVR; Oculus / Meta mode can't show them). Each overlay gets VR sliders for left/right, up/down, distance and size, and a "Follow my head" option; they move live. Panels fade on cockpit panels and maps like on the monitor. Optional: hide the monitor copies while in VR. ED Toolbox never starts SteamVR itself and lets go when SteamVR closes.
 - **New: Pickup toast overlay** (Overlays → Pickup toast): when you collect a material, encoded data, a commodity (mining or scooped canisters) or a suit / weapon material, a small note shows for a few seconds with how many you got and how many you now have (G grade, have / max, FULL, shopping list need). Choose the categories, a minimum grade, only your shopping list or only certain names, how long it stays (2 to 30 s) and how many lines; "Test" shows a pretend pickup to place it.
 - **New: Collected this session overlay**: everything you picked up since loading the game next to what you have in storage, with the same filters. Also a block you can add to any overlay.
 - **New Overview tile: Collected this session** (Engineering group): totals per category and each item with its storage meter.
