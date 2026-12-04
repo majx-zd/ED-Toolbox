@@ -321,7 +321,7 @@ namespace EDToolbox
             if (items.Any(k => k.StartsWith("contacts."))) FieldChips("Contacts details", OverlayContent.ContactFields);
             if (items.Contains("compass.strip")) FieldChips("Marks on the compass", OverlayContent.CompassFields);
 
-            if (id == OverlayContent.TargetId && items.Contains("target.info"))
+            if (id == OverlayContent.TargetId && (items.Contains("target.info") || items.Contains("target.bounties")))
             {
                 p.Children.Add(T("Target details", 13, Look.Text, FontWeight.SemiBold, false));
                 foreach (var (group, fields) in OverlayContent.TargetFields)
@@ -347,6 +347,39 @@ namespace EDToolbox
                     }
 
                     p.Children.Add(wrap);
+                }
+
+                if (items.Contains("target.bounties"))
+                {
+                    string power;
+                    int? rank;
+                    lock (LocalSystem.Instance.Sync)
+                    {
+                        power = LocalSystem.Instance.PledgedPower;
+                        rank = LocalSystem.Instance.PowerRank;
+                    }
+
+                    var pi = PowerplayData.Find(power);
+                    var auto = pi != null && rank.HasValue ? PowerplayData.BountyBonusEstimate(pi, rank.Value) : 0;
+                    var autoText = pi == null ? "Auto (not pledged: 0%)" : $"Auto ({pi.Short}, rank {rank}: ~{auto}% of max {PowerplayData.BountyPerkMax(pi)}%)";
+                    var steps = new[] { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+                    var bonus = new ComboBox { MinWidth = 260 };
+                    bonus.Items.Add(new ComboBoxItem { Content = autoText });
+                    foreach (var v in steps) bonus.Items.Add(new ComboBoxItem { Content = $"+{v}%" });
+                    var idx = c.BountyBonus.HasValue ? Array.IndexOf(steps, c.BountyBonus.Value) : -1;
+                    bonus.SelectedIndex = idx >= 0 ? idx + 1 : 0;
+                    ToolTip.SetTip(bonus, "Frontier hasn't published how the bounty perk grows per rank, so Auto is an estimate. If you know your real bonus (Powerplay panel in game), pick it here.");
+                    bonus.SelectionChanged += (s, e) =>
+                    {
+                        c.BountyBonus = bonus.SelectedIndex <= 0 ? (int?)null : steps[bonus.SelectedIndex - 1];
+                        OverlayManager.Save();
+                        OverlayContent.RaiseUpdated();
+                        Fill();
+                    };
+                    var row = new WrapPanel();
+                    row.Children.Add(new TextBlock { Text = "Powerplay bounty bonus", FontSize = 12, Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+                    row.Children.Add(bonus);
+                    p.Children.Add(row);
                 }
             }
         }

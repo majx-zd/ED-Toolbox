@@ -40,6 +40,17 @@ namespace EDEngineer.Outfitting.Engine
     }
 
     /// <summary>What the journal says about the system you are in (from the last Location / FSDJump / CarrierJump).</summary>
+    /// <summary>The last kill that paid a bounty voucher (journal Bounty event).</summary>
+    public class BountyKill
+    {
+        public string Target { get; set; }
+        public string Pilot { get; set; }
+        public string VictimFaction { get; set; }
+        public long Reward { get; set; }
+        public bool Shared { get; set; }
+        public DateTime Time { get; set; }
+    }
+
     public class LocalSystemInfo
     {
         public string Name { get; set; }
@@ -106,6 +117,7 @@ namespace EDEngineer.Outfitting.Engine
         public int? PowerRank { get; private set; }
         public long? Merits { get; private set; }
         public DateTime? PledgedSince { get; private set; }
+        public BountyKill LastBounty { get; private set; }
         private readonly Dictionary<string, LegalEntry> legal = new Dictionary<string, LegalEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> bountyVouchers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> bondVouchers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -299,6 +311,16 @@ namespace EDEngineer.Outfitting.Engine
                             var f = S(e["Faction"]);
                             bountyVouchers[f] = (bountyVouchers.TryGetValue(f, out var v) ? v : 0) + ((long?)e["Reward"] ?? 0);
                         }
+
+                        LastBounty = new BountyKill
+                        {
+                            Target = S(e["Target_Localised"]) ?? S(e["Target"]),
+                            Pilot = S(e["PilotName_Localised"]),
+                            VictimFaction = S(e["VictimFaction_Localised"]) ?? S(e["VictimFaction"]),
+                            Reward = (long?)e["TotalReward"] ?? (long?)e["Reward"] ?? (e["Rewards"] as JArray)?.Sum(r => (long?)r["Reward"] ?? 0) ?? 0,
+                            Shared = (bool?)e["SharedWithOthers"] == true || (int?)e["SharedWithOthers"] > 0,
+                            Time = time
+                        };
 
                         break;
                     case "FactionKillBond":
