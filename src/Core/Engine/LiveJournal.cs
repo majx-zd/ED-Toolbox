@@ -394,6 +394,8 @@ namespace EDEngineer.Outfitting.Engine
         public bool InShip => (Flags & 0x01000000) != 0;
         public bool Landed => (Flags & 0x02) != 0;
         public bool OnFoot => (Flags2 & 0x01) != 0;
+        public bool HardpointsDeployed => (Flags & 0x40) != 0;
+        public bool CargoScoopDeployed => (Flags & 0x200) != 0;
         public string Mode => OnFoot ? "On foot" : InSrv ? "SRV" : InShip ? (Landed ? "Ship (landed)" : "Ship") : "";
     }
 
@@ -466,6 +468,13 @@ namespace EDEngineer.Outfitting.Engine
         public string Summary => string.Join(", ", Materials.Select(m => $"{m.Key} {m.Value:0.#}%"));
     }
 
+    public class RefineEvent
+    {
+        public DateTime Time { get; set; }
+        public string Key { get; set; }
+        public string Name { get; set; }
+    }
+
     public class MiningSession
     {
         public string Location { get; set; }
@@ -479,6 +488,26 @@ namespace EDEngineer.Outfitting.Engine
         public int Collectors { get; set; }
         public int Cracked { get; set; }
         public int RefinedTotal => Refined.Values.Sum();
+
+        /// <summary>
+        /// Every ton the refinery finished, in order (one MiningRefined event each). The game doesn't write the refinery
+        /// bins' fill levels anywhere, so this log is all we know about what the refinery is doing.
+        /// </summary>
+        public List<RefineEvent> RefineLog { get; } = new List<RefineEvent>();
+
+        /// <summary>Tons refined since <paramref name="since"/>.</summary>
+        public int RefinedSince(DateTime since) => RefineLog.Count(r => r.Time >= since);
+
+        /// <summary>Recent refining speed in tons per hour, over the last <paramref name="window"/> (or since the first refine in it).</summary>
+        public double RecentTonsPerHour(DateTime now, TimeSpan window) => RateOf(RefineLog, now, window);
+
+        public static double RateOf(IEnumerable<RefineEvent> log, DateTime now, TimeSpan window)
+        {
+            var recent = log.Where(r => r.Time >= now - window).ToList();
+            if (recent.Count < 2) return 0;
+            var hours = (now - recent[0].Time).TotalHours;
+            return hours > 0.005 ? recent.Count / hours : 0;
+        }
 
         public double TonsPerHour
         {
@@ -1263,6 +1292,7 @@ namespace EDEngineer.Outfitting.Engine
                             var type = Str(e["Type_Localised"]) ?? CommodityKey(Str(e["Type"]));
                             if (type == null) break;
                             m.Refined[type] = (m.Refined.TryGetValue(type, out var c) ? c : 0) + 1;
+                            m.RefineLog.Add(new RefineEvent { Time = ((DateTime?)e["timestamp"] ?? DateTime.UtcNow).ToUniversalTime(), Key = CommodityKey(Str(e["Type"])), Name = type });
                             if (m.Last != null && (m.LastActivity - m.Last.Last).TotalMinutes < 15) m.Last.Refined[type] = (m.Last.Refined.TryGetValue(type, out var c2) ? c2 : 0) + 1;
                             break;
                         }
