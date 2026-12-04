@@ -22,7 +22,8 @@ namespace EDToolbox
             (OverlayContent.SrvId, "Surface / exobiology", "sample distances, species and points of interest on the planet", OverlayContent.Srv),
             (OverlayContent.MiningId, "Mining", "the last prospected asteroid, your cargo hold (used, free, capacity), the refinery as it refines, and your mining session", OverlayContent.Mining),
             (OverlayContent.PickupsId, "Pickup toast", "a short note for a few seconds when you collect materials, data, cargo or suit items, with how many you now have", OverlayContent.PickupToasts),
-            (OverlayContent.CollectedId, "Collected this session", "materials and cargo you collected since loading the game, next to what you have in storage", OverlayContent.CollectedSession)
+            (OverlayContent.CollectedId, "Collected this session", "materials and cargo you collected since loading the game, next to what you have in storage", OverlayContent.CollectedSession),
+            (OverlayContent.CompassId, "Compass", "a heading tape with degrees at the top of the screen while you fly, drive or walk near a planet (not in supercruise or a jump). Elite only reports your heading near planets, so in rings and deep space it hides itself", OverlayContent.Compass)
         };
         private readonly StackPanel[] previews;
         private readonly Border[] frames;
@@ -292,11 +293,11 @@ namespace EDToolbox
 
             if (items.Any(k => k.StartsWith("pickups."))) PickupSettings(i, id, c, items.Contains("pickups.toast"));
 
-            if (items.Any(k => k.StartsWith("contacts.")))
+            void FieldChips(string title, string[] fields)
             {
                 var wrap = new WrapPanel();
                 wrap.Children.Add(new TextBlock { Text = "Show", Width = 60, FontSize = 12, Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center });
-                foreach (var f in OverlayContent.ContactFields)
+                foreach (var f in fields)
                 {
                     var on = !c.HiddenFields.Contains(f);
                     var name = f;
@@ -313,9 +314,12 @@ namespace EDToolbox
                     wrap.Children.Add(tap);
                 }
 
-                p.Children.Add(T("Contacts details", 13, Look.Text, FontWeight.SemiBold, false));
+                p.Children.Add(T(title, 13, Look.Text, FontWeight.SemiBold, false));
                 p.Children.Add(wrap);
             }
+
+            if (items.Any(k => k.StartsWith("contacts."))) FieldChips("Contacts details", OverlayContent.ContactFields);
+            if (items.Contains("compass.strip")) FieldChips("Marks on the compass", OverlayContent.CompassFields);
 
             if (id == OverlayContent.TargetId && items.Contains("target.info"))
             {

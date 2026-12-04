@@ -389,6 +389,8 @@ namespace EDToolbox
             // pickup toasts: in the middle, below the crosshair; collected list: on the left under contacts
             if (id == OverlayContent.PickupsId) return new PixelPoint(area.X + Math.Max(0, (area.Width - width) / 2), area.Y + (int)(area.Height * 0.64));
             if (id == OverlayContent.CollectedId) return new PixelPoint(area.X + 40, area.Y + (int)(area.Height * 0.58));
+            // compass: centred at the top of the screen
+            if (id == OverlayContent.CompassId) return new PixelPoint(area.X + Math.Max(0, (area.Width - width) / 2), area.Y + (int)(area.Height * 0.03));
             var slot = id == OverlayContent.TargetId ? 0 : id == OverlayContent.ExploreId ? 1 : id == OverlayContent.SrvId ? 2 : 3;
             return new PixelPoint(Math.Max(area.X, area.Right - width - 40), area.Y + (int)(area.Height * (0.08 + 0.22 * slot)));
         }
@@ -575,7 +577,7 @@ namespace EDToolbox
         {
             _ = OverlayStyle.Theme; // load the saved colours before the first overlay opens
             // overlays saved on top of each other (2.2.35 put every off-screen overlay in the same spot): give each its own place
-            var ids = new[] { OverlayContent.TargetId, OverlayContent.ExploreId, OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId };
+            var ids = new[] { OverlayContent.TargetId, OverlayContent.ExploreId, OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId, OverlayContent.CompassId };
             for (var a = 0; a < ids.Length; a++)
             for (var b = 0; b < a; b++)
             {
@@ -590,7 +592,7 @@ namespace EDToolbox
 
             Save();
             PickupTracker.Instance.ToastSeconds = Config(OverlayContent.PickupsId).ToastSeconds;
-            foreach (var id in new[] { OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ExploreId, OverlayContent.TargetId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId })
+            foreach (var id in new[] { OverlayContent.SrvId, OverlayContent.MiningId, OverlayContent.ExploreId, OverlayContent.TargetId, OverlayContent.ContactsId, OverlayContent.PickupsId, OverlayContent.CollectedId, OverlayContent.CompassId })
             {
                 var oid = id;
                 Register(oid, p => OverlayContent.Compose(oid, Config(oid), p));
@@ -711,7 +713,7 @@ namespace EDToolbox
     /// <summary>What the overlays show. An empty panel hides the overlay.</summary>
     public static class OverlayContent
     {
-        public const string SrvId = "srv", MiningId = "mining", ExploreId = "explore", TargetId = "target", ContactsId = "contacts", PickupsId = "pickups", CollectedId = "collected";
+        public const string SrvId = "srv", MiningId = "mining", ExploreId = "explore", TargetId = "target", ContactsId = "contacts", PickupsId = "pickups", CollectedId = "collected", CompassId = "compass";
 
         // ------------------------------------------------------------------ composition: blocks you can add, remove and reorder
 
@@ -745,6 +747,7 @@ namespace EDToolbox
             new Block { Key = "mining.last", Owner = MiningId, Name = "Last asteroid", Description = "verdict, content, motherlode, % left", Draw = p => Mining(p) },
             new Block { Key = "mining.session", Owner = MiningId, Name = "Session", Description = "prospected, refined t, t/h, limpets", Draw = p => Mining(p) },
             new Block { Key = "mining.refined", Owner = MiningId, Name = "Refined", Description = "top refined commodities", Draw = p => Mining(p) },
+            new Block { Key = "compass.strip", Owner = CompassId, Name = "Compass", Description = "heading tape with degrees (near a planet, outside supercruise), gold marks for nearby places", Draw = p => Compass(p) },
             new Block { Key = "mining.cargo", Owner = MiningId, Name = "Cargo hold", Description = "tons used, free and total capacity, limpets left, with a fill bar", Draw = p => MiningCargo(p) },
             new Block { Key = "mining.refinery", Owner = MiningId, Name = "Refinery", Description = "each ton as it's refined, refining speed, what went in the hold lately, time until the hold is full, cargo scoop open/closed. The game doesn't report how full the refinery bins are, so those aren't shown", Draw = p => Refinery(p) },
             new Block { Key = "pickups.toast", Owner = PickupsId, Name = "Pickup toasts", Description = "what you just collected, for a few seconds, with what you now have", Draw = p => PickupToasts(p) },
@@ -770,8 +773,12 @@ namespace EDToolbox
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
             [MiningId] = new[] { "mining.last", "mining.cargo", "mining.refinery", "mining.session", "mining.refined" },
             [PickupsId] = new[] { "pickups.toast" },
-            [CollectedId] = new[] { "pickups.session" }
+            [CollectedId] = new[] { "pickups.session" },
+            [CompassId] = new[] { "compass.strip" }
         };
+
+        /// <summary>Details of the compass you can switch off one by one.</summary>
+        public static readonly string[] CompassFields = { "Places", "Samples" };
 
         /// <summary>Details of the pickup blocks you can switch off one by one.</summary>
         public static readonly string[] PickupFields = { "Storage", "Grade", "Shopping list" };
@@ -1391,6 +1398,49 @@ namespace EDToolbox
                                   .OrderBy(t => t.d).Take(2).ToList();
                 foreach (var t in targets) p.Children.Add(Line($"{t.Item1}: {LiveJournal.FormatDistance(t.d)}  {Arrow(t.b - (st.Heading ?? 0))} {t.b:0}°", 13, Gold));
             }
+        }
+
+        // ------------------------------------------------------------------ compass
+
+        /// <summary>
+        /// The game only reports a heading (Status.json) near a planet: low flight, glide, SRV, on foot. In rings and
+        /// deep space there is none, so the compass hides itself there instead of showing a made-up direction.
+        /// </summary>
+        public static void Compass(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            var st = lj.Status;
+            var strip = new CompassStrip { Margin = new Thickness(0, 2, 0, 2) };
+            if (st != null && st.Heading.HasValue && st.NormalSpace) strip.Heading = st.Heading.Value;
+            else if (sample) strip.Heading = 47;
+            else return;
+
+            if (st != null && st.HasPosition)
+            {
+                var body = lj.CurrentExploredBody;
+                var radius = st.PlanetRadius ?? (body?.RadiusKm * 1000) ?? 0;
+                if (radius > 0)
+                {
+                    double Bear(double lat, double lon) => LiveJournal.Bearing(st.Latitude.Value, st.Longitude.Value, lat, lon);
+                    double Dist(double lat, double lon) => LiveJournal.Distance(st.Latitude.Value, st.Longitude.Value, lat, lon, radius);
+                    if (Field("Samples") && lj.ActiveScan != null && (body == null || lj.ActiveScanBody == null || body.BodyId == lj.ActiveScanBody.BodyId))
+                        foreach (var s in lj.ActiveScan.Samples)
+                            strip.Marks.Add((Bear(s[0], s[1]), "sample"));
+                    if (Field("Places") && body != null)
+                    {
+                        var sys = lj.System;
+                        var shortBody = sys != null ? SystemLayoutParser.ShortName(body.Name, sys.Name) : body.Name;
+                        var places = body.Pois.Select(x => (x.Name, x.Lat, x.Lon))
+                                         .Concat(sys == null ? Enumerable.Empty<(string, double, double)>() : GuardianData.InSystem(sys.Address, sys.Name).Where(g => g.Lat.HasValue && string.Equals(g.Body, shortBody, StringComparison.OrdinalIgnoreCase)).Select(g => (g.Title, g.Lat.Value, g.Lon.Value)))
+                                         .Concat(lj.Bookmarks.Where(b => string.Equals(b.Body, body.Name, StringComparison.OrdinalIgnoreCase)).Select(b => (b.Note ?? "bookmark", b.Lat, b.Lon)))
+                                         .OrderBy(t => Dist(t.Item2, t.Item3)).Take(3);
+                        foreach (var t in places) strip.Marks.Add((Bear(t.Item2, t.Item3), t.Item1));
+                    }
+                }
+            }
+            else if (sample) strip.Marks.Add((95, "example"));
+
+            p.Children.Add(strip);
         }
 
         public static void Explore(StackPanel p)
