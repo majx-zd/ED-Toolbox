@@ -59,6 +59,11 @@ namespace EDToolbox
 
         /// <summary>Only these items (comma separated, part of the name is enough); empty = everything.</summary>
         public string ItemFilter { get; set; }
+
+        // ---- bounties (the "target" overlay)
+
+        /// <summary>Your Powerplay bounty payout bonus in %; null = estimate it from your power and rank.</summary>
+        public int? BountyBonus { get; set; }
     }
 
     /// <summary>
@@ -169,6 +174,8 @@ namespace EDToolbox
                 if (++ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Any(k => k.StartsWith("contacts.") || k == "x.clock")) Changed();
                 // pickup toasts time out: redraw every second while one is up
                 else if (OverlayContent.ItemsFor(id, Config).Contains("pickups.toast") && (panel.Children.Count > 0 || PickupTracker.Instance.HasRecent)) Changed();
+                // the last kill's bounty stays up for a while after the target is gone
+                else if (ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Contains("target.bounties") && OverlayContent.BountyKillRecent(120)) Changed();
             };
             Opened += (s, e) => HookForeground();
             Closed += (s, e) =>
@@ -179,6 +186,7 @@ namespace EDToolbox
                 LiveJournal.Instance.Changed -= Changed;
                 LiveJournal.Instance.StatusChanged -= Changed;
                 TargetTracker.Instance.Changed -= Changed;
+                LocalSystem.Instance.Changed -= Changed;
                 ContactsTracker.Instance.Changed -= Changed;
                 OverlayContent.Updated -= Changed;
                 PickupTracker.Instance.Changed -= Changed;
@@ -188,6 +196,7 @@ namespace EDToolbox
             LiveJournal.Instance.Changed += Changed;
             LiveJournal.Instance.StatusChanged += Changed;
             TargetTracker.Instance.Changed += Changed;
+            LocalSystem.Instance.Changed += Changed;
             ContactsTracker.Instance.Changed += Changed;
             OverlayContent.Updated += Changed;
             PickupTracker.Instance.Changed += Changed;
@@ -733,6 +742,7 @@ namespace EDToolbox
             new Block { Key = "contacts.ships", Name = "Ships nearby", Description = "ships you targeted, that scanned / interdicted / attacked you, local chat", Draw = ContactShips },
             new Block { Key = "contacts.signals", Name = "Signals in this system", Description = "stations, carriers, conflict zones, resource sites, signal sources (time left), installations", Draw = ContactSignals },
             new Block { Key = "target.info", Owner = TargetId, Name = "Target", Description = "the locked ship, station, body or next system", Draw = p => Target(p) },
+            new Block { Key = "target.bounties", Owner = TargetId, Name = "Bounty vouchers", Description = "unclaimed bounties, the last kill's bounty and the total with your Powerplay bonus (while a ship is targeted)", Draw = p => TargetBounties(p) },
             new Block { Key = "explore.next", Owner = ExploreId, Name = "Next jump", Description = "the system you'll jump to: new or visited, star", Draw = p => Explore(p) },
             new Block { Key = "explore.summary", Owner = ExploreId, Name = "This system", Description = "FSS %, first discoveries, bio, value now → up to", Draw = p => Explore(p) },
             new Block { Key = "explore.bodies", Owner = ExploreId, Name = "Bodies to scan", Description = "bodies worth mapping or sampling, green to do / red done", Draw = p => Explore(p) },
@@ -759,7 +769,7 @@ namespace EDToolbox
 
         public static readonly Dictionary<string, string[]> Defaults = new Dictionary<string, string[]>
         {
-            [TargetId] = new[] { "target.info" },
+            [TargetId] = new[] { "target.info", "target.bounties" },
             [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
             [ExploreId] = new[] { "explore.next", "explore.summary", "explore.bodies" },
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
@@ -777,7 +787,8 @@ namespace EDToolbox
             ("Ship", new[] { "Pilot", "Legal", "Faction", "Power", "Shield", "Hull", "Subsystem", "Squadron", "Ship stats", "Scan hint" }),
             ("Station", new[] { "Pads", "Economy", "Body", "Special services", "Services", "Shipyard", "Outfitting", "Market" }),
             ("Body", new[] { "Distance", "Gravity", "Temp", "Atmosphere", "Landable", "Terraform", "Mapped", "Bio", "Geo", "Rings", "Genera", "Materials" }),
-            ("System", new[] { "Your visits", "Star", "Bodies", "Value", "Stations", "Powerplay", "Security" })
+            ("System", new[] { "Your visits", "Star", "Bodies", "Value", "Stations", "Powerplay", "Security" }),
+            ("Bounties", new[] { "Unclaimed", "By faction", "Last kill", "Powerplay bonus", "On target" })
         };
 
         /// <summary>Groups of the contacts blocks you can switch off one by one.</summary>
@@ -1213,6 +1224,110 @@ namespace EDToolbox
 
                 Dispatcher.UIThread.Post(() => Updated?.Invoke());
             });
+        }
+
+        private const int BountyKillSeconds = 90;
+
+        /// <summary>Was a bounty kill made in the last few seconds (journal time)?</summary>
+        public static bool BountyKillRecent(int seconds = BountyKillSeconds)
+        {
+            BountyKill last;
+            lock (LocalSystem.Instance.Sync) last = LocalSystem.Instance.LastBounty;
+            return last != null && (DateTime.UtcNow - last.Time).TotalSeconds < seconds;
+        }
+
+        private static string AgoLong(DateTime t)
+        {
+            var d = DateTime.UtcNow - t;
+            return d.TotalMinutes < 1 ? "just now" : d.TotalHours < 1 ? $"{d.TotalMinutes:0} min ago" : d.TotalDays < 1 ? $"{d.TotalHours:0} h ago" : $"{d.TotalDays:0} d ago";
+        }
+
+        /// <summary>
+        /// Bounty vouchers you carry, the last kill's bounty and the total with your Powerplay bounty bonus. Shown while a
+        /// ship is targeted and for a short while after a bounty kill.
+        /// </summary>
+        public static void TargetBounties(StackPanel p)
+        {
+            var ls = LocalSystem.Instance;
+            var vouchers = ls.BountyVouchers();
+            BountyKill last;
+            string power;
+            int? rank;
+            LocalSystemInfo here;
+            lock (ls.Sync)
+            {
+                last = ls.LastBounty;
+                power = ls.PledgedPower;
+                rank = ls.PowerRank;
+                here = ls.Current;
+            }
+
+            var tt = TargetTracker.Instance;
+            ShipTarget ship = null;
+            if (tt.Latest == "ship")
+                lock (tt.Sync)
+                    ship = tt.Ship;
+
+            var total = vouchers.Values.Sum();
+            if (sample && total == 0 && last == null)
+            {
+                // the settings page preview with no bounty history: an example
+                vouchers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["Example Federal Alliance"] = 1_250_000, ["Example Defence Force"] = 380_000 };
+                total = vouchers.Values.Sum();
+                last = new BountyKill { Target = "Python", VictimFaction = "Example Pirates", Reward = 310_000, Time = DateTime.UtcNow.AddMinutes(-2) };
+            }
+
+            if (!sample && ship == null && !BountyKillRecent()) return;
+            if (total == 0 && last == null && (ship == null || ship.Bounty == 0)) return;
+
+            var pi = PowerplayData.Find(power);
+            var manual = composing?.BountyBonus;
+            var bonus = manual ?? (pi != null && rank.HasValue ? PowerplayData.BountyBonusEstimate(pi, rank.Value) : 0);
+            var est = manual == null ? " (est.)" : "";
+            long WithBonus(long v) => v * (100 + bonus) / 100;
+
+            p.Children.Add(Header("Bounty vouchers"));
+            if (Field("Unclaimed"))
+            {
+                p.Children.Add(Row("Unclaimed", total > 0 ? ShortCr(total) : "none", Dim, total > 0 ? Gold : Dim, 17));
+                if (Field("By faction") && vouchers.Count > 1)
+                {
+                    var top = vouchers.OrderByDescending(v => v.Value).ToList();
+                    p.Children.Add(Line(string.Join(" · ", top.Take(3).Select(v => $"{v.Key} {Charts.Short(v.Value)}")) + (top.Count > 3 ? $" · +{top.Count - 3} more" : ""), 11.5, Dim));
+                }
+            }
+
+            if (Field("Last kill") && last != null)
+            {
+                var shipName = OutfittingData.Instance.Ships.FirstOrDefault(s => string.Equals(s.Key, last.Target, StringComparison.OrdinalIgnoreCase))?.Name ?? last.Target;
+                p.Children.Add(Row("Last kill", ShortCr(last.Reward), Dim, Good, 15));
+                var who = string.Join(" · ", new[] { shipName, last.Pilot, last.VictimFaction, last.Shared ? "shared with wing" : null, AgoLong(last.Time) }.Where(x => !string.IsNullOrEmpty(x)));
+                p.Children.Add(Line(who, 11.5, Dim));
+            }
+
+            if (Field("On target") && ship != null && ship.Bounty > 0 && bonus > 0)
+                p.Children.Add(Row("On target", $"{ShortCr(ship.Bounty)} → {ShortCr(WithBonus(ship.Bounty))}", Dim, Gold, 14));
+
+            if (!Field("Powerplay bonus")) return;
+            if (manual == null && pi == null)
+            {
+                p.Children.Add(Line(power == null ? "not pledged to a power: no Powerplay bounty bonus" : $"{power}: unknown power, no bonus", 11.5, Dim));
+                return;
+            }
+
+            if (bonus <= 0)
+            {
+                p.Children.Add(Line(manual != null ? "Powerplay bounty bonus set to 0%" : $"{pi.Short} has no bounty payout perk", 11.5, Dim));
+                return;
+            }
+
+            var name = pi?.Short ?? "Powerplay";
+            p.Children.Add(Row($"With {name} +{bonus}%{est}", ShortCr(WithBonus(total)), Dim, Good, 17));
+            var herePower = PowerplayData.Find(here?.ControllingPower);
+            var inTerritory = pi != null && herePower == pi;
+            var where = pi == null ? "in your power's territory" : inTerritory ? $"you're in {name} territory: cash in here" : $"only when cashed in inside {name} territory";
+            var note = manual == null && rank.HasValue ? $" · rank {rank} estimate" : "";
+            p.Children.Add(Line(where + note, 11.5, inTerritory ? Good : Dim));
         }
 
         private static void ShipTargetInfo(StackPanel p, ShipTarget t)

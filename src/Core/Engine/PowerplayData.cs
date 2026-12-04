@@ -130,6 +130,35 @@ namespace EDEngineer.Outfitting.Engine
 
         private static readonly int[] PerkRanks = { 2, 5, 8, 11, 14, 17, 22, 24, 27, 29, 32, 36, 42, 48, 52, 55, 60, 67, 73, 78, 86, 94, 100 };
 
+        /// <summary>The power's top bounty payout perk in % (e.g. 100 for Arissa Lavigny-Duval), 0 when it has none.</summary>
+        public static int BountyPerkMax(PowerInfo p)
+        {
+            foreach (var perk in p?.Perks ?? Array.Empty<string>())
+            {
+                if (perk.IndexOf("bounty payout", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var digits = new string(perk.SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+                if (int.TryParse(digits, out var v)) return v;
+            }
+
+            return 0;
+        }
+
+        // share of a perk's full value by rank; Felicia Winters' published first perk (salvage) steps, used for every power
+        private static readonly (int Rank, double Share)[] PerkSteps =
+            { (5, 0.10), (14, 0.20), (22, 0.33), (32, 0.40), (48, 0.50), (55, 0.60), (67, 0.70), (73, 0.80), (86, 0.90), (100, 1.0) };
+
+        /// <summary>
+        /// Estimated bounty payout bonus in % at a rank (only in the power's territory). Frontier hasn't published the
+        /// bounty perk steps, so this follows the shape of Felicia Winters' salvage perk: a guess, not a game value.
+        /// </summary>
+        public static int BountyBonusEstimate(PowerInfo p, int rank)
+        {
+            var max = BountyPerkMax(p);
+            if (max == 0) return 0;
+            var share = PerkSteps.Where(s => rank >= s.Rank).Select(s => s.Share).DefaultIfEmpty(0).Max();
+            return (int)Math.Round(max * share);
+        }
+
         public static List<PowerRank> Ranks(PowerInfo p)
         {
             var list = new List<PowerRank>();
