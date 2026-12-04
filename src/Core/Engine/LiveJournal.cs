@@ -394,6 +394,11 @@ namespace EDEngineer.Outfitting.Engine
         public bool InShip => (Flags & 0x01000000) != 0;
         public bool Landed => (Flags & 0x02) != 0;
         public bool OnFoot => (Flags2 & 0x01) != 0;
+        public bool Supercruise => (Flags & 0x10) != 0;
+        public bool FsdJump => (Flags & 0x40000000) != 0;
+
+        /// <summary>Flying (or driving / walking) in normal space: not in supercruise or a hyperspace jump.</summary>
+        public bool NormalSpace => !Supercruise && !FsdJump;
         public string Mode => OnFoot ? "On foot" : InSrv ? "SRV" : InShip ? (Landed ? "Ship (landed)" : "Ship") : "";
     }
 
