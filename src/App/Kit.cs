@@ -10,6 +10,7 @@ using Avalonia.Controls.Presenters;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace EDToolbox
 {
@@ -332,7 +333,7 @@ namespace EDToolbox
         };
 
         /// <summary>A text box that suggests system names from your history, Spansh and EDSM while you type.</summary>
-        public static AutoCompleteBox SystemBox(string watermark, string text = null) => new AutoCompleteBox
+        public static AutoCompleteBox SystemBox(string watermark, string text = null) => FillOnPick(new AutoCompleteBox
         {
             Watermark = watermark,
             Text = text,
@@ -343,7 +344,30 @@ namespace EDToolbox
             FilterMode = AutoCompleteFilterMode.None,
             MaxDropDownHeight = 340,
             AsyncPopulator = async (t, ct) => (await EDEngineer.Outfitting.Engine.SystemNames.SuggestAsync(t, 12, ct)).Cast<object>()
-        };
+        });
+
+        /// <summary>
+        /// Makes a click on a suggestion always put that suggestion in the box. AutoCompleteBox's own click commit can be
+        /// lost (e.g. when the list is refreshed as focus moves into the drop-down), so the clicked item is applied here too.
+        /// </summary>
+        public static AutoCompleteBox FillOnPick(AutoCompleteBox box)
+        {
+            box.AddHandler(Avalonia.Input.InputElement.PointerReleasedEvent, (s, e) =>
+            {
+                if (e.InitialPressMouseButton != Avalonia.Input.MouseButton.Left) return;
+                var item = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true);
+                var text = item?.Content?.ToString() ?? item?.DataContext?.ToString();
+                if (string.IsNullOrEmpty(text)) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (box.Text != text) box.Text = text;
+                    box.IsDropDownOpen = false;
+                    box.CaretIndex = text.Length;
+                    box.Focus();
+                });
+            }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+            return box;
+        }
 
         public static ScrollViewer Scroll(Control content) => new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
