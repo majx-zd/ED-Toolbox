@@ -118,7 +118,8 @@ namespace EDToolbox
         private readonly DispatcherTimer timer;
         private bool moving;
         private IntPtr lastForeground;
-        private bool lastIsElite;
+        private Front lastFront;
+        private bool lastShown;
         private static IntPtr eliteWindow; // the real game window, never one of ours
         public OverlayConfig Config { get; }
 
@@ -275,9 +276,13 @@ namespace EDToolbox
                     RememberRelative();
                     OverlayManager.Save();
                 }
-                Housekeeping();
+                // the others come up over ED Toolbox too while one moves, so you can line them up
+                OverlayManager.HousekeepAll();
             }
         }
+
+        /// <summary>Re-checks whether the overlay should be up right now.</summary>
+        public void Recheck() => Housekeeping();
 
         public void SetScale(double scale)
         {
@@ -368,29 +373,87 @@ namespace EDToolbox
 
         public void Redraw() => Ui(Refresh);
 
-        private bool EliteInFront()
+        private enum Front { Other, Elite, Toolbox, Overlay }
+
+        /// <summary>What kind of window has the focus: the game, ED Toolbox itself, one of the overlays, or something else.</summary>
+        private Front WhatIsInFront()
         {
-            if (!OperatingSystem.IsWindows()) return true;
+            if (!OperatingSystem.IsWindows()) return Front.Elite;
             var fg = GetForegroundWindow();
-            if (fg == lastForeground) return lastIsElite;
+            if (fg == lastForeground) return lastFront;
             lastForeground = fg;
-            lastIsElite = false;
+            lastFront = Front.Other;
             try
             {
+                if (fg == IntPtr.Zero) return lastFront;
                 GetWindowThreadProcessId(fg, out var pid);
-                if (pid == (uint)Environment.ProcessId) lastIsElite = true; // our own windows: keep visible while setting up
+                if (pid == (uint)Environment.ProcessId)
+                    lastFront = OverlayManager.IsOverlayHandle(fg) ? Front.Overlay : Front.Toolbox;
                 else
                 {
-                    using (var p = Process.GetProcessById((int)pid)) lastIsElite = p.ProcessName.StartsWith("EliteDangerous", StringComparison.OrdinalIgnoreCase);
-                    if (lastIsElite) eliteWindow = fg;
+                    using (var p = Process.GetProcessById((int)pid))
+                        if (p.ProcessName.StartsWith("EliteDangerous", StringComparison.OrdinalIgnoreCase))
+                        {
+                            lastFront = Front.Elite;
+                            eliteWindow = fg;
+                        }
                 }
             }
             catch
             {
-                lastIsElite = false;
+                lastFront = Front.Other;
             }
 
-            return lastIsElite;
+            return lastFront;
+        }
+
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+        private static DateTime runningChecked;
+        private static bool running;
+
+        /// <summary>Is the game running at all? Checked at most every couple of seconds (shared by every overlay).</summary>
+        public static bool EliteRunning()
+        {
+            if (!OperatingSystem.IsWindows()) return true;
+            if (eliteWindow != IntPtr.Zero && IsWindow(eliteWindow)) return running = true;
+            if ((DateTime.UtcNow - runningChecked).TotalSeconds < 2) return running;
+            runningChecked = DateTime.UtcNow;
+            running = false;
+            try
+            {
+                foreach (var name in new[] { "EliteDangerous64", "EliteDangerous" })
+                    foreach (var pr in Process.GetProcessesByName(name))
+                        using (pr)
+                        {
+                            running = true;
+                            if (eliteWindow == IntPtr.Zero && pr.MainWindowHandle != IntPtr.Zero) eliteWindow = pr.MainWindowHandle;
+                        }
+            }
+            catch
+            {
+                running = false;
+            }
+
+            return running;
+        }
+
+        /// <summary>
+        /// Should the overlay be on the monitor? Only while the game runs. With "Only when Elite is in front" on, also only
+        /// while the game has the focus: alt-tab away (to ED Toolbox too) and it hides. While any overlay is being moved,
+        /// they all stay up over ED Toolbox so you can place them.
+        /// </summary>
+        private bool ShowOnMonitor()
+        {
+            if (moving) return true;
+            if (panel.Children.Count == 0 || !EliteRunning()) return false;
+            if (!Config.OnlyWhenElite) return true;
+            switch (WhatIsInFront())
+            {
+                case Front.Elite: return true;
+                case Front.Overlay: return lastShown; // clicking an overlay (only possible while moving) changes nothing
+                case Front.Toolbox: return OverlayManager.AnyMoving;
+                default: return false;
+            }
         }
 
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
@@ -517,24 +580,29 @@ namespace EDToolbox
 
         private void Housekeeping()
         {
-            var show = moving || (panel.Children.Count > 0 && (!Config.OnlyWhenElite || EliteInFront()));
-            if (show != IsVisible)
+            var show = ShowOnMonitor();
+            lastShown = show;
+            // the headset follows the game, not the desktop focus: alt-tabbing on the monitor doesn't blank the HUD in VR
+            var vrShow = moving || panel.Children.Count > 0 && EliteRunning();
+            // the window holds the layout the VR panel is drawn from, so it stays open (invisible) while VR needs it
+            var keepWindow = show || VrOverlays.Connected && vrShow;
+            if (keepWindow != IsVisible)
             {
-                if (show) Show();
+                if (keepWindow) Show();
                 else Hide();
             }
 
             var away = !moving && GameLooksAway();
-            VrOverlays.Visibility(id, show, away ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity)));
-            // in the headset only: keep the window (it holds the layout we draw from) but don't paint it on the monitor
-            var monitorOpacity = VrOverlays.HideOnMonitor && !moving ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity));
+            VrOverlays.Visibility(id, vrShow, away ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity)));
+            // in the headset only, or hidden on the monitor while VR still shows it: keep the window but don't paint it
+            var monitorOpacity = !show || VrOverlays.HideOnMonitor && !moving ? 0 : Math.Max(0.2, Math.Min(1, Config.Opacity));
             if (Math.Abs(Opacity - monitorOpacity) > 0.001) Opacity = monitorOpacity;
-            if (!show) return;
+            if (!keepWindow) return;
             // fade with the HUD instead of hanging in front of a panel you turned to
             scaler.Opacity = away ? 0 : 1;
             FollowGame();
             KeepOnScreen();
-            KeepOnTop(false);
+            if (show) KeepOnTop(false);
         }
 
         /// <summary>
@@ -627,6 +695,18 @@ namespace EDToolbox
 
         public static OverlayWindow Window(string id) => windows.TryGetValue(id, out var w) ? w : null;
 
+        /// <summary>Is any overlay being dragged into place right now?</summary>
+        public static bool AnyMoving => windows.Values.Any(w => w.Moving);
+
+        /// <summary>Is this window handle one of the overlays?</summary>
+        public static bool IsOverlayHandle(IntPtr h) => windows.Values.Any(w => w.TryGetPlatformHandle()?.Handle == h);
+
+        /// <summary>Re-checks every overlay's visibility now (one started or stopped moving).</summary>
+        public static void HousekeepAll()
+        {
+            foreach (var w in windows.Values.ToList()) w.Recheck();
+        }
+
         /// <summary>Redraws every open overlay (VR connected or gone, monitor copies on or off).</summary>
         public static void RefreshAll()
         {
@@ -708,6 +788,7 @@ namespace EDToolbox
             var size = new Slider { Minimum = 0.6, Maximum = 2.0, Value = config.Scale, Width = 110, VerticalAlignment = VerticalAlignment.Center };
             var opacity = new Slider { Minimum = 0.3, Maximum = 1.0, Value = config.Opacity, Width = 100, VerticalAlignment = VerticalAlignment.Center };
             var onlyElite = new CheckBox { Content = "Only when Elite is in front", IsChecked = config.OnlyWhenElite, VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(onlyElite, "Hide the overlay when you alt-tab away from the game, ED Toolbox included (except while you move an overlay). Overlays always hide when Elite isn't running.");
             var panels = new CheckBox { Content = "Fade when looking at a cockpit panel", IsChecked = config.HideOnPanels, VerticalAlignment = VerticalAlignment.Center };
             ToolTip.SetTip(panels, "The game tells us when you turn to the left / right / comms / role panel: the HUD swings away, so the overlay fades out until you look back");
             var maps = new CheckBox { Content = "Fade on maps & menus", IsChecked = config.HideOnMaps ?? id != OverlayContent.ExploreId, VerticalAlignment = VerticalAlignment.Center };

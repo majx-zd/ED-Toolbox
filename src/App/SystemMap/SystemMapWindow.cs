@@ -120,6 +120,11 @@ namespace EDToolbox
                 orrery.ShowOrbits = v;
                 orrery.InvalidateVisual();
             }));
+            Add(Pill("Focus", true, "Zoomed in on a body: show only that body and what orbits it (moons, stations), so the rest of the system doesn't get in the way", v =>
+            {
+                orrery.Isolate = v;
+                orrery.InvalidateVisual();
+            }));
             var labels = new ComboBox { MinWidth = 130, ItemsSource = new[] { "No labels", "Main labels", "All labels" }, SelectedIndex = 1 };
             labels.SelectionChanged += (s, e) =>
             {

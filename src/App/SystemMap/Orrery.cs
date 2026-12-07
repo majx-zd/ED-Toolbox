@@ -119,6 +119,10 @@ namespace EDToolbox
 
         // view options
         public bool ShowOrbits = true;
+        /// <summary>Zoomed in on a body: hide everything that doesn't orbit it.</summary>
+        public bool Isolate = true;
+        /// <summary>The body (or binary-planet barycentre) the view is isolated to this frame; null = whole system.</summary>
+        public OrreryItem IsolatedTo { get; private set; }
         public int LabelMode = 1;   // 0 none, 1 main, 2 all
         public Func<OrreryItem, bool> Filter = _ => true;
         /// <summary>Bodies you bookmarked: drawn with a gold ring and a flag.</summary>
@@ -482,7 +486,7 @@ namespace EDToolbox
         private Point Project(Vec3 cam) => new Point(cx0 + focal * cam.X / cam.Z, cy0 + focal * cam.Y / cam.Z);
 
         private double Extent(IEnumerable<OrreryItem> items, Vec3 around) =>
-            items.Where(i => i.Visible).Select(i => (i.Pos - around).Length + i.Radius).DefaultIfEmpty(50).Max();
+            items.Where(i => Filter(i)).Select(i => (i.Pos - around).Length + i.Radius).DefaultIfEmpty(50).Max();
 
         public void FitAll()
         {
@@ -497,9 +501,7 @@ namespace EDToolbox
             // a settlement flies to its body; stations and carriers to themselves, close enough to see the model
             var body = it.Kind == OrreryKind.Settlement ? it.Parent : it;
             Focused = body;
-            var kids = Items.Where(i => i != body && IsDescendant(i, body) && i.IsBody).ToList();
-            var ext = body.IsSmall ? body.Radius * (body.Kind == OrreryKind.Ship ? 6 : 2.6)
-                : Math.Max(Math.Max(body.Radius * 3.2, kids.Count > 0 ? Extent(kids, body.Pos) * 1.05 : 0), 8);
+            var ext = body.IsSmall ? body.Radius * (body.Kind == OrreryKind.Ship ? 6 : 2.6) : FocusExtents()[body];
             // look at it from the lit side
             if (body.IsSmall && body.Parent != null && body.Parent.IsBody && body.Parent.Kind != OrreryKind.Star)
             {
@@ -520,6 +522,67 @@ namespace EDToolbox
             TweenTo(body.Pos, ext / Math.Tan(fov / 2) * 1.1);
             Select(it);
         }
+
+        /// <summary>
+        /// For each body: the radius that frames it with everything orbiting it (moons, their moons), as used by
+        /// "fly to". Ignores the view filters' effect on visibility so it doesn't depend on the last frame.
+        /// </summary>
+        private Dictionary<OrreryItem, double> FocusExtents()
+        {
+            var ext = new Dictionary<OrreryItem, double>();
+            foreach (var it in Items)
+                if (it.IsBody || it.Kind == OrreryKind.Barycentre) ext[it] = 0;
+            foreach (var it in Items)
+            {
+                if (!it.IsBody || !Filter(it)) continue;
+                for (var p = it.Parent; p != null; p = p.Parent)
+                    if (ext.TryGetValue(p, out var e)) ext[p] = Math.Max(e, (it.Pos - p.Pos).Length + it.Radius);
+            }
+
+            foreach (var k in ext.Keys.ToList())
+                ext[k] = Math.Max(Math.Max(k.Radius * 3.2, ext[k] * 1.05), 8);
+            return ext;
+        }
+
+        /// <summary>
+        /// What the view is isolated to: the focused body, or (zoomed in by hand) the tightest body whose
+        /// neighbourhood the camera is framing. A planet in a binary pair brings its partner along.
+        /// </summary>
+        private OrreryItem FindIsolation()
+        {
+            if (!Isolate || Layout == null || Items.Count == 0) return null;
+            var ext = FocusExtents();
+            OrreryItem subject = null;
+            if (Focused != null)
+            {
+                subject = Focused;
+                while (subject != null && !subject.IsBody) subject = subject.Parent;   // station / ship → its body
+            }
+            else
+            {
+                var tanH = Math.Tan(fov / 2);
+                var best = double.MaxValue;
+                foreach (var it in Items)
+                {
+                    if (!it.IsBody || !Filter(it)) continue;
+                    var e = ext[it];
+                    if ((target - it.Pos).Length > e || dist > e / tanH * 2.2 || e >= best) continue;
+                    best = e;
+                    subject = it;
+                }
+            }
+
+            if (subject == null) return null;
+            var bary = subject.Parent;
+            if (subject.Kind != OrreryKind.Star && bary?.Kind == OrreryKind.Barycentre &&
+                bary.Children.Count(c => c.IsBody) >= 2 && bary.Children.All(c => c.IsBody && c.Kind != OrreryKind.Star || c.IsSmall))
+                subject = bary;
+            // isolating to a body that holds the whole system changes nothing: say so by returning null
+            var outside = Items.Any(i => i.IsBody && i != subject && !IsDescendant(i, subject));
+            return outside ? subject : null;
+        }
+
+        private static bool InView(OrreryItem it, OrreryItem root) => root == null || it == root || IsDescendant(it, root);
 
         private static bool IsDescendant(OrreryItem it, OrreryItem of)
         {
@@ -857,9 +920,10 @@ namespace EDToolbox
             cx0 = bw / 2.0;
             cy0 = bh / 2.0;
 
+            IsolatedTo = FindIsolation();
             foreach (var it in Items)
             {
-                it.Visible = it.Kind != OrreryKind.Barycentre && Filter(it);
+                it.Visible = it.Kind != OrreryKind.Barycentre && Filter(it) && InView(it, IsolatedTo);
                 it.Cam = ToCam(it.Pos);
                 it.OnScreen = it.Cam.Z > 0.05;
                 if (it.OnScreen)
@@ -877,7 +941,8 @@ namespace EDToolbox
             foreach (var b in bodies.Where(b => b.Body.Rings.Any(r => !r.IsBelt))) Rings(b);
             if (ShowOrbits)
             {
-                foreach (var it in Items.Where(i => i.Visible && i.IsBody && i.Parent != null && i.Body.SemiMajorAxisAu > 0)) Orbit(it);
+                // not the isolated body's own orbit: its parent is hidden and the huge arc would just cut through the view
+                foreach (var it in Items.Where(i => i.Visible && i.IsBody && i.Parent != null && i.Body.SemiMajorAxisAu > 0 && i != IsolatedTo)) Orbit(it);
             }
 
             foreach (var s in Items.Where(i => i.IsSmall).OrderByDescending(i => i.Cam.Z))
@@ -1179,41 +1244,87 @@ namespace EDToolbox
             var sel = it == Selected || it == Focused || it == hover;
             var col = it.Kind == OrreryKind.Star ? (1.0, 0.85, 0.5) : it.Kind == OrreryKind.Moon ? (0.55, 0.65, 0.8) : (0.5, 0.75, 1.0);
             var alpha = sel ? 0.85 : it.Kind == OrreryKind.Moon ? 0.25 : 0.4;
-            const int n = 120;
-            Vec3? prev = null;
-            for (var k = 0; k <= n; k++)
+            var clear = Clearance(parent);
+            Vec3 At(double m) => parent.Pos + Compress(Kepler(it.Body, m), clear);
+            // leave a gap where the body itself sits
+            bool Gap(Vec3 w) => (w - it.Pos).Length < it.Radius * 1.6;
+
+            // split a step of the orbit until it is short on screen, so it stays a smooth curve up close
+            void Seg(double m0, Vec3 w0, double m1, Vec3 w1, int depth)
             {
-                var m = k * 2 * Math.PI / n;
-                var world = parent.Pos + Compress(Kepler(it.Body, m), Clearance(parent));
-                // leave a gap where the body itself sits
-                if ((world - it.Pos).Length < it.Radius * 1.6)
+                var g0 = Gap(w0);
+                var g1 = Gap(w1);
+                var a = ToCam(w0);
+                var b = ToCam(w1);
+                var split = depth < 8 && (g0 != g1 || a.Z < 0.05 != b.Z < 0.05 ||
+                                          a.Z >= 0.05 && b.Z >= 0.05 && (Project(a) - Project(b)) is var d && d.X * d.X + d.Y * d.Y > 16 * 16);
+                if (split)
                 {
-                    prev = null;
-                    continue;
+                    var mm = (m0 + m1) / 2;
+                    var wm = At(mm);
+                    Seg(m0, w0, mm, wm, depth + 1);
+                    Seg(mm, wm, m1, w1, depth + 1);
+                    return;
                 }
 
-                var cam = ToCam(world);
-                if (prev.HasValue) Line(prev.Value, cam, col, alpha);
-                prev = cam;
+                if (!g0 && !g1) Line(a, b, col, alpha);
+            }
+
+            const int n = 120;
+            var mPrev = 0.0;
+            var wPrev = At(0);
+            for (var k = 1; k <= n; k++)
+            {
+                var m = k * 2 * Math.PI / n;
+                var w = At(m);
+                Seg(mPrev, wPrev, m, w, 0);
+                mPrev = m;
+                wPrev = w;
             }
         }
 
+        /// <summary>A line in camera space: cut at the near plane and the screen edges, depth-tested with the true (perspective) depth.</summary>
         private void Line(Vec3 a, Vec3 b, (double r, double g, double b) col, double alpha)
         {
-            if (a.Z < 0.05 || b.Z < 0.05) return;
+            const double near = 0.05;
+            if (a.Z < near && b.Z < near) return;
+            if (a.Z < near) a = a + (b - a) * ((near - a.Z) / (b.Z - a.Z));
+            else if (b.Z < near) b = b + (a - b) * ((near - b.Z) / (a.Z - b.Z));
             var pa = Project(a);
             var pb = Project(b);
             var dx = pb.X - pa.X;
             var dy = pb.Y - pa.Y;
-            var steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)));
-            if (steps > 4000 || steps <= 0) return;
+            // clip to the screen (Liang–Barsky) so long segments near the camera aren't dropped
+            double t0 = 0, t1 = 1;
+            bool Clip(double p, double q)
+            {
+                if (Math.Abs(p) < 1e-12) return q >= 0;
+                var r = q / p;
+                if (p < 0)
+                {
+                    if (r > t1) return false;
+                    if (r > t0) t0 = r;
+                }
+                else
+                {
+                    if (r < t0) return false;
+                    if (r < t1) t1 = r;
+                }
+
+                return true;
+            }
+
+            if (!Clip(-dx, pa.X) || !Clip(dx, bw - 1 - pa.X) || !Clip(-dy, pa.Y) || !Clip(dy, bh - 1 - pa.Y)) return;
+            var steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)) * (t1 - t0));
+            if (steps <= 0) steps = 1;
+            double ia = 1 / a.Z, ib = 1 / b.Z;
             for (var s = 0; s <= steps; s++)
             {
-                var t = s / (double)steps;
+                var t = t0 + (t1 - t0) * s / steps;
                 var x = (int)(pa.X + dx * t);
                 var y = (int)(pa.Y + dy * t);
                 if (x < 0 || y < 0 || x >= bw || y >= bh) continue;
-                var z = a.Z + (b.Z - a.Z) * t;
+                var z = 1 / (ia + (ib - ia) * t);
                 var i = y * bw + x;
                 if (z >= zb[i]) continue;
                 px[i] = Blend(px[i], col.r, col.g, col.b, alpha);
@@ -1357,7 +1468,7 @@ namespace EDToolbox
             // selection / hover / focus rings
             void Ring(OrreryItem it, IBrush b, double thick)
             {
-                if (it == null || !it.OnScreen || it.ScreenRadius > 260) return;
+                if (it == null || !it.OnScreen || !it.Visible || it.ScreenRadius > 260) return;
                 var r = Math.Max(it.ScreenRadius + 5, it.IsSmall ? 8 : 9);
                 ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
             }
@@ -1403,12 +1514,14 @@ namespace EDToolbox
 
             foreach (var it in candidates)
             {
-                if (!it.OnScreen || (it.IsSmall && !it.MeshDrawn && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
+                if (!it.OnScreen || !it.Visible || (it.IsSmall && !it.MeshDrawn && Occluded(it) && it != Selected) || (it.IsBody && BehindSomething(it) && it != Selected)) continue;
                 var name = SystemLayoutParser.ShortName(it.Name, Layout?.Name);
                 if (string.IsNullOrEmpty(name)) name = it.Name;
                 var ls = it.DistanceLs;
                 var sub = it.Ship != null ? it.Ship.Where + (it.Ship.IsMe ? "" : " · " + it.Ship.Age)
                     : ls.HasValue ? (ls.Value < 0.5 ? "0 Ls · arrival star" : $"{ls.Value:N0} Ls") : it.IsStation ? "distance not known" : "";
+                var star = StarLetter(it);
+                if (star != null) sub = (sub.Length > 0 ? sub + " · " : "") + $"star {star} of this system";
                 var kindLine = it.Ship != null ? ShipKindLine(it.Ship) : it.IsStation ? StationTypeName(it.Station) : null;
                 var brush = it == Selected ? Brushes.White : it.IsSmall ? StationBrush(it) : new SolidColorBrush(Color.FromArgb(0xE8, 0xE6, 0xEC, 0xF5));
                 var t0 = kindLine != null ? Charts.Text(kindLine, 10, StationBrush(it), FontWeight.Medium) : null;
@@ -1438,12 +1551,39 @@ namespace EDToolbox
                 if (sub.Length > 0) ctx.DrawText(t2, new Point(at.X, y + t1.Height));
             }
 
+            // what the view is isolated to
+            if (IsolatedTo != null)
+            {
+                var what = IsolatedTo.Kind == OrreryKind.Barycentre
+                    ? string.Join(" + ", IsolatedTo.Children.Where(c => c.IsBody).Select(c => SystemLayoutParser.ShortName(c.Name, Layout?.Name)))
+                    : SystemLayoutParser.ShortName(IsolatedTo.Name, Layout?.Name);
+                var alone = !Items.Any(i => i.Visible && i != IsolatedTo && IsDescendant(i, IsolatedTo) && (IsolatedTo.Kind != OrreryKind.Barycentre || !i.IsBody || i.Parent != IsolatedTo));
+                var hint = Charts.Text((alone ? $"Showing only {what}" : $"Showing {what} and what orbits it") + "   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF)));
+                var r = new Rect(Bounds.Width / 2 - hint.Width / 2 - 10, 10, hint.Width + 20, hint.Height + 8);
+                ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(0x90, 0x05, 0x06, 0x0B)), null, new RoundedRect(r, 8));
+                ctx.DrawText(hint, new Point(r.X + 10, r.Y + 4));
+            }
+
             // time + help
             var light = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF));
             var when = Charts.Text($"{SimTime.ToLocalTime():d MMM yyyy HH:mm}" + (DaysPerSecond != 0 ? $"   ·   ×{Speed(DaysPerSecond)}" : ""), 11, light);
             ctx.DrawText(when, new Point(14, Bounds.Height - 24));
             var help = Charts.Text("left drag: move   ·   right drag: rotate   ·   wheel: zoom at the pointer   ·   double click: fly to   ·   Home: whole system", 11, new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)));
             ctx.DrawText(help, new Point(Bounds.Width - help.Width - 14, Bounds.Height - 24));
+        }
+
+        /// <summary>
+        /// A star with its own catalogue name (Shinrarta Dezhra B is "LTT 4550") looks like another system: its letter,
+        /// taken from the names of the bodies around it ("B 2", "B 3"), or null when the name already says it.
+        /// </summary>
+        public string StarLetter(OrreryItem it)
+        {
+            if (it?.Kind != OrreryKind.Star || Layout?.Name == null) return null;
+            if (it.Name.StartsWith(Layout.Name, StringComparison.OrdinalIgnoreCase)) return null;
+            return Items.Where(i => i.IsBody && i != it && IsDescendant(i, it))
+                        .Select(i => SystemLayoutParser.ShortName(i.Name, Layout.Name).Split(' ')[0])
+                        .Where(w => w.Length > 0 && w.Length <= 3 && w.All(c => c >= 'A' && c <= 'Z') && w != it.Name)
+                        .GroupBy(w => w).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
         }
 
         public static string Speed(double dps) => Math.Abs(dps) < 1 ? $"{dps * 24:0.#} h/s" : $"{dps:0.#} days/s";
