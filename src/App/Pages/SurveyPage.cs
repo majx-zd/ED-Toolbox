@@ -31,15 +31,17 @@ namespace EDToolbox
             public SystemLayout Layout;
             public bool NotFound, Loading;
             public string Error;
+            public List<EdsmDiscovery.Discovery> Discovery;
         }
 
-        private static readonly string[] FilterNames = { "Bio + valuable", "Exobiology", "Valuable bodies", "Geological", "Stations", "Traders / brokers", "Hotspots", "Not in Spansh", "Not visited", "Hide visited" };
+        private static readonly string[] FilterNames = { "Bio + valuable", "Exobiology", "Valuable bodies", "Geological", "Stations", "Traders / brokers", "Hotspots", "Not in Spansh", "Not visited", "Hide visited", "Bookmarked" };
         private readonly StackPanel listPanel = new StackPanel { Spacing = 8 };
         private readonly List<HopRow> rows = new List<HopRow>();
         private readonly HashSet<string> active = new HashSet<string>();
         private readonly SystemTree tree = new SystemTree(false);
         private readonly TextBlock treeTitle = H("Pick a system on the route");
         private readonly TextBlock treeStatus = Kit.Dim("", 11.5);
+        private readonly StackPanel treeNotes = new StackPanel { Spacing = 6 };
         private readonly DispatcherTimer timer;
         private DateTime routeStamp = DateTime.MinValue;
         private CancellationTokenSource loader;
@@ -80,7 +82,11 @@ namespace EDToolbox
             {
                 if (selected?.Hop.Address > 0) LayoutWindow.Open(selected.Hop.Address, selected.Hop.Name);
             }, BtnKind.Dark, "Open this system's layout in its own window (second monitor)");
-            var treeCard = Card(V(10, Dock(Hz(6, Btn("Copy", () => { if (selected != null) Copy(this, selected.Hop.Name); }, BtnKind.Ghost), layoutBtn), V(2, treeTitle, treeStatus)), tree), 18);
+            var markBtn = Btn("☆ Bookmark", () =>
+            {
+                if (selected != null) _ = BookmarkDialog.Open(this, selected.Hop.Name, selected.Hop.Address, selected.Layout ?? tree.Layout, null, selected.Hop.StarPos);
+            }, BtnKind.Soft, "Mark this system (or one of its bodies) to come back to, with a note");
+            var treeCard = Card(V(10, Dock(Hz(6, Btn("Copy", () => { if (selected != null) Copy(this, selected.Hop.Name); }, BtnKind.Ghost), markBtn, layoutBtn), V(2, treeTitle, treeStatus)), treeNotes, tree), 18);
             var listScroll = Scroll(listPanel);
             listScroll.Padding = new Thickness(0, 0, 12, 0);
             Border Key(string text, IBrush edge, IBrush fill)
@@ -101,6 +107,25 @@ namespace EDToolbox
                 if (n == "NavRoute" || n == "NavRouteClear") Ui(() => DispatcherTimer.RunOnce(() => CheckRoute(false), TimeSpan.FromMilliseconds(400)));
             };
             CommanderTracker.Instance.Changed += () => Ui(UpdateCurrent);
+            SystemBookmarks.Instance.Changed += () => Ui(() =>
+            {
+                foreach (var r in rows) Summary(r);
+                ShowNotes();
+                ApplyFilter();
+            });
+        }
+
+        /// <summary>The selected system's bookmarks (notes) and who discovered it, above its tree.</summary>
+        private void ShowNotes()
+        {
+            treeNotes.Children.Clear();
+            var row = selected;
+            if (row == null) return;
+            var notes = BookmarkDialog.NotesFor(row.Hop.Name, row.Hop.Address, row.Layout ?? tree.Layout, this);
+            if (notes != null) treeNotes.Children.Add(notes);
+            var disc = new StackPanel { Spacing = 4 };
+            treeNotes.Children.Add(disc);
+            DiscoveryInfo.FillSystem(disc, row.Hop.Name, row.Hop.Address, () => selected == row);
         }
 
         protected override void OnShown()
@@ -171,6 +196,7 @@ namespace EDToolbox
             selected = null;
             lastCurrent = null;
             treeTitle.Text = "Pick a system on the route";
+            treeNotes.Children.Clear();
             tree.Clear("Click a system on the route to see its bodies, stations and signals here.");
             if (hops.Count == 0)
             {
@@ -212,6 +238,7 @@ namespace EDToolbox
             selected = row;
             row.Tap.Active = true;
             treeTitle.Text = row.Hop.Name;
+            ShowNotes();
             if (row.Layout != null) tree.SetLayout(row.Layout);
             else await tree.LoadAsync(row.Hop.Address, row.Hop.Name);
         }
@@ -297,6 +324,16 @@ namespace EDToolbox
                 row.Error = ex.GetBaseException().Message;
             }
 
+            // who discovered it (EDSM): the name Spansh / ED Discovery don't show
+            try
+            {
+                if (row.Discovery == null && !token.IsCancellationRequested) row.Discovery = await DiscoveryInfo.GetAsync(row.Hop.Name);
+            }
+            catch
+            {
+                // EDSM offline or busy: the row works without it
+            }
+
             row.Loading = false;
             Summary(row);
         }
@@ -312,6 +349,8 @@ namespace EDToolbox
             }
 
             var visited = VisitedDb.Instance.Get(r.Hop.Address, r.Hop.Name);
+            var marks = SystemBookmarks.Instance.ForSystem(r.Hop.Address, r.Hop.Name);
+            if (marks.Count > 0) Add(Warn("🔖 " + (marks.Select(m => m.Reason).FirstOrDefault(x => x != null) ?? "bookmarked") + (marks.Count > 1 ? $" ×{marks.Count}" : "")));
             if (visited != null) Add(Info(visited.FullyScanned ? "✓ scanned by you" : "visited"));
             if (r.Loading) Add(Chip("loading…"));
             else if (r.NotFound) Add(Good("not in Spansh: undiscovered?"));
@@ -399,6 +438,10 @@ namespace EDToolbox
             }
 
             if (parts.Count > 0) d.Children.Add(Line("◎ " + string.Join("   ·   ", parts), Look.Dim));
+            var who = DiscoveryInfo.ShortLine(r.Discovery);
+            if (who != null) d.Children.Add(Line("⚑ " + (who == "not on EDSM" ? "Not on EDSM: nobody reported it there" : char.ToUpper(who[0]) + who.Substring(1) + " (EDSM)"), who == "not on EDSM" ? Look.AccentText : Look.Dim));
+            var note = SystemBookmarks.Instance.ForSystem(r.Hop.Address, r.Hop.Name).Select(m => m.Note).FirstOrDefault(n => !string.IsNullOrEmpty(n));
+            if (note != null) d.Children.Add(Line("🔖 " + note, Look.Warn));
         }
 
         private static string Range(long lo, long hi) => lo == hi || lo <= 0 ? ShortCr(hi) : $"{Charts.Short(lo)}–{ShortCr(hi)}";
@@ -465,6 +508,7 @@ namespace EDToolbox
                 if (On("Hotspots") && !(l?.Hotspots > 0)) show = false;
                 if (On("Not in Spansh") && !r.NotFound) show = false;
                 if ((On("Not visited") || On("Hide visited")) && visited) show = false;
+                if (On("Bookmarked") && !SystemBookmarks.Instance.Has(r.Hop.Address, r.Hop.Name)) show = false;
                 r.Tap.IsVisible = show;
             }
         }

@@ -31,7 +31,7 @@ namespace EDToolbox
             ("Alpha Centauri", 3.03125, -0.09375, 3.15625, "Hutton Orbital")
         };
 
-        private static readonly string[] Layers = { "Friend", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power", "Titan", "Thargoid" };
+        private static readonly string[] Layers = { "Friend", "Bookmark", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Power", "Titan", "Thargoid" };
         private readonly Dictionary<string, NearSystem> thargoidLoaded = new Dictionary<string, NearSystem>(StringComparer.OrdinalIgnoreCase);
         private readonly TextBlock thargoidStatus = Kit.Dim("", 11.5);
         private Tap thargoidTap;
@@ -158,10 +158,10 @@ namespace EDToolbox
             var sideScroll = Scroll(side);
             sideScroll.Padding = new Thickness(0, 0, 12, 0);
             Content = Toolbar(bar, Cols("*,370", 18, left, Card(sideScroll, 18)));
-            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f);
+            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f, f => SystemBookmarks.Instance.Changed += f);
         }
 
-        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Bookmark" ? "🔖 Bookmarks" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
 
         public void ShowSearch(string text)
         {
@@ -171,6 +171,7 @@ namespace EDToolbox
 
         protected override void OnShown()
         {
+            BookmarkDialog.FetchMissingPositions();
             if (coordsRequested) return;
             coordsRequested = true;
             FetchPlaceCoords();
@@ -236,6 +237,15 @@ namespace EDToolbox
                 markers.Add(new GalaxyMarker { Name = "CMDR " + f.Commander, X = f.StarPos[0], Y = f.StarPos[1], Z = f.StarPos[2], Kind = "Friend", Brush = Orrery.FriendBrush, Tag = f,
                     Detail = $"{f.System} · {f.Where} · {f.Age} · {f.Source}" });
             foreach (var l in Landmarks) markers.Add(new GalaxyMarker { Name = l.name, X = l.x, Y = l.y, Z = l.z, Kind = "Landmark", Detail = l.note, Brush = Look.Second });
+            foreach (var g in SystemBookmarks.Instance.All().Where(b => b.Pos != null && b.Pos.Length == 3).GroupBy(b => b.System, StringComparer.OrdinalIgnoreCase))
+            {
+                var p = g.First().Pos;
+                var reasons = g.Select(b => b.Reason).Where(r => r != null).Distinct().ToList();
+                var note = g.Select(b => b.Note).FirstOrDefault(n => !string.IsNullOrEmpty(n));
+                markers.Add(new GalaxyMarker { Name = g.First().System, X = p[0], Y = p[1], Z = p[2], Kind = "Bookmark", Address = g.First().Address, Brush = Orrery.MarkBrush,
+                    Detail = (reasons.Count > 0 ? string.Join(", ", reasons) : "bookmarked") + (g.Count(b => b.IsBody) > 0 ? $" · {g.Count(b => b.IsBody)} bod{(g.Count(b => b.IsBody) == 1 ? "y" : "ies")}" : "") + (note != null ? " · " + note : "") });
+            }
+
             markers.AddRange(found);
             map.Markers = markers;
             map.Me = Me();
@@ -479,14 +489,14 @@ namespace EDToolbox
         {
             side.Children.Clear();
             side.Children.Add(CardHeader("Plan where to go", "Click a system on the map"));
-            side.Children.Add(Kit.Dim("Systems you've visited are the small dots, your plotted route is the dashed line. Places, Guardian sites and landmarks have their own markers, and the circle around you is one jump.", 12.5));
+            side.Children.Add(Kit.Dim("Systems you've visited are the small dots, your plotted route is the dashed line. Places, Guardian sites and landmarks have their own markers, your bookmarks are gold flags, and the circle around you is one jump.", 12.5));
             side.Children.Add(Kit.Dim("Copy a name, then paste it into the in-game galaxy map search to plot the route.", 12.5));
         }
 
         private void ShowMarker(GalaxyMarker m)
         {
             side.Children.Clear();
-            side.Children.Add(Chip(m.Kind == "Place" ? "Place" : m.Kind == "Found" ? "Search result" : m.Kind, Look.Surface2, m.Brush ?? Look.Accent));
+            side.Children.Add(Chip(m.Kind == "Place" ? "Place" : m.Kind == "Found" ? "Search result" : m.Kind == "Bookmark" ? "🔖 Bookmark" : m.Kind, Look.Surface2, m.Brush ?? Look.Accent));
             if (m.Tag is ShipPosition friend)
             {
                 side.Children.Add(T(m.Name, 22, Look.Text, FontWeight.SemiBold));
@@ -533,11 +543,21 @@ namespace EDToolbox
             side.Children.Add(more);
             var visited = m.Kind != "Visited" ? VisitedDb.Instance.Get(m.Address, m.Name) : null;
             if (visited != null) side.Children.Add(Info("you've been here: " + visited.Summary));
+            var marked = SystemBookmarks.Instance.SystemOnly(m.Address, m.Name);
+            var markBtn = Btn(marked != null ? "🔖 Edit bookmark" : "☆ Bookmark", () => _ = BookmarkDialog.Open(this, m.Name, m.Address, SystemInfoCard.Cached(m.Name), null, new[] { m.X, m.Y, m.Z }),
+                marked != null ? BtnKind.Soft : BtnKind.Ghost, "Mark this system to come back to, with a note on why (saved in ED Toolbox; shows on this map)");
+            markBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            side.Children.Add(markBtn);
+            var notes = BookmarkDialog.NotesFor(m.Name, m.Address, SystemInfoCard.Cached(m.Name), this);
+            if (notes != null) side.Children.Add(notes);
             var info = new StackPanel { Spacing = 6 };
             side.Children.Add(Sep());
             side.Children.Add(H("System info", 14));
             side.Children.Add(info);
             LoadSide(m, info);
+            var discovery = new StackPanel { Spacing = 4 };
+            side.Children.Add(discovery);
+            DiscoveryInfo.FillSystem(discovery, m.Name, m.Address, () => side.Children.Contains(discovery));
             NearbyKnown(m.X, m.Y, m.Z, m);
         }
 
@@ -787,6 +807,11 @@ namespace EDToolbox
             if (!string.IsNullOrEmpty(m.Detail) && m.Kind != "Visited") body.Children.Add(Kit.Dim(m.Detail, 11.5));
             var visited = VisitedDb.Instance.Get(m.Address, m.Name);
             if (visited != null) body.Children.Add(Kit.Dim("You: " + visited.Summary, 11.5));
+            if (m.Kind != "Bookmark")
+                foreach (var bm in SystemBookmarks.Instance.ForSystem(m.Address, m.Name).Take(3))
+                    body.Children.Add(T("🔖 " + (bm.IsBody ? bm.ShortBody + ": " : "") + (bm.Reason ?? "") + (bm.Reason != null && !string.IsNullOrEmpty(bm.Note) ? " · " : "") + (bm.Note ?? ""), 11.5, Look.Warn));
+            var who = DiscoveryInfo.ShortLine(DiscoveryInfo.Cached(m.Name));
+            if (who != null) body.Children.Add(Kit.Dim("⚑ " + who + " (EDSM)", 11.5));
         }
 
         private async void LoadHover(GalaxyMarker m, StackPanel body, CancellationTokenSource my)

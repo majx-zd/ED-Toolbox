@@ -27,6 +27,7 @@ namespace EDToolbox
         private CancellationTokenSource cts;
         private SystemLayout layout;
         private Tap selected;
+        private object selectedTag;
         private readonly Func<string, int?> have;
         public string Status { get; private set; }
         public event Action<string> StatusChanged;
@@ -46,6 +47,14 @@ namespace EDToolbox
                 Content = grid;
             }
             else Content = treeScroll;
+
+            // bookmarks added or edited elsewhere (or from the details here): redraw the marks, keep the selection
+            Action changed = () => Ui(() =>
+            {
+                if (layout != null) Build(selectedTag);
+            });
+            AttachedToVisualTree += (s, e) => SystemBookmarks.Instance.Changed += changed;
+            DetachedFromVisualTree += (s, e) => SystemBookmarks.Instance.Changed -= changed;
         }
 
         public void Clear(string message)
@@ -156,7 +165,7 @@ namespace EDToolbox
 
         // ------------------------------------------------------------------ tree
 
-        private void Build()
+        private void Build(object keep = null)
         {
             rows.Children.Clear();
             Item(0, SystemHeader(), layout);
@@ -169,7 +178,9 @@ namespace EDToolbox
 
             Status = $"{layout.Bodies.Count} of {layout.BodyCount} bodies known  ·  {layout.Ports} stations  ·  {layout.Settlements} settlements  ·  ≈ {ShortCr(layout.EstimatedValue)} (scan + map)  ·  Spansh / EDDN";
             StatusChanged?.Invoke(Status);
-            Select(rows.Children.OfType<Tap>().FirstOrDefault(), layout);
+            var again = keep == null ? null : rows.Children.OfType<Tap>().FirstOrDefault(t => ReferenceEquals(t.Tag, keep));
+            if (again != null) Select(again, keep);
+            else Select(rows.Children.OfType<Tap>().FirstOrDefault(), layout);
         }
 
         private static Border Badge(string text, IBrush back, IBrush fore)
@@ -184,6 +195,7 @@ namespace EDToolbox
         private Tap Item(int depth, Control content, object tag)
         {
             var tap = new Tap { Child = content, Padding = new Thickness(8 + depth * 22, 6, 8, 6), CornerRadius = new CornerRadius(12), ActiveBrush = Look.AccentSoft };
+            tap.Tag = tag;
             tap.Click += () => Select(tap, tag);
             ToolTip.SetShowDelay(tap, 450);
             tap.PointerEntered += (s, e) =>
@@ -216,6 +228,7 @@ namespace EDToolbox
         {
             if (selected != null) selected.Active = false;
             selected = tap;
+            selectedTag = tag;
             if (tap != null) tap.Active = true;
             if (side)
             {
@@ -237,6 +250,7 @@ namespace EDToolbox
             if (layout.GeoSignals > 0) p.Children.Add(Badge($"GEO {layout.GeoSignals}", Look.WarnSoft, Look.Warn));
             if (layout.ValuableBodies > 0) p.Children.Add(Badge($"★ {layout.ValuableBodies}", Look.AccentSoft, Look.AccentText));
             if (!string.IsNullOrEmpty(layout.ControllingPower)) p.Children.Add(Badge(layout.ControllingPower, Look.InfoSoft, Look.Purple));
+            if (SystemBookmarks.Instance.SystemOnly(layout.Id64, layout.Name) != null) p.Children.Add(Badge("🔖 BOOKMARKED", Look.WarnSoft, Look.Warn));
             return p;
         }
 
@@ -255,6 +269,8 @@ namespace EDToolbox
             p.Children.Add(dot);
             p.Children.Add(name);
             p.Children.Add(sub);
+            var mark = SystemBookmarks.Instance.ForBody(layout.Id64, layout.Name, b);
+            if (mark != null) p.Children.Add(Badge("🔖 " + (mark.Reason ?? "BOOKMARKED").ToUpperInvariant(), Look.WarnSoft, Look.Warn));
             if (b.Scoopable) p.Children.Add(Badge("SCOOP", Look.InfoSoft, Look.Info));
             var bioLook = BioPredict.Outlook(b, layout);
             if (bioLook != null)
@@ -378,7 +394,7 @@ namespace EDToolbox
             switch (tag)
             {
                 case SystemLayout s:
-                    ShowSystem(s, d);
+                    ShowSystem(s, d, compact);
                     break;
                 case LayoutBody b:
                     ShowBody(b, d, compact);
@@ -397,9 +413,27 @@ namespace EDToolbox
             }
         }
 
-        private void ShowSystem(SystemLayout s, StackPanel d)
+        /// <summary>Bookmark button plus the notes already saved, for the system (body null) or one body.</summary>
+        private void MarkControls(StackPanel d, SystemLayout s, LayoutBody body)
+        {
+            var existing = body != null ? SystemBookmarks.Instance.ForBody(s.Id64, s.Name, body) : SystemBookmarks.Instance.SystemOnly(s.Id64, s.Name);
+            var btn = Btn(existing != null ? "🔖 Edit bookmark" : body != null ? "☆ Bookmark this body" : "☆ Bookmark system", () => _ = BookmarkDialog.Open(this, s.Name, s.Id64, s, body, s.Coords),
+                existing != null ? BtnKind.Soft : BtnKind.Ghost, "Mark it to come back to, with a note on why (saved in ED Toolbox)");
+            btn.HorizontalAlignment = HorizontalAlignment.Left;
+            d.Children.Add(btn);
+            if (existing != null)
+            {
+                var text = (existing.Reason != null ? existing.Reason + (string.IsNullOrEmpty(existing.Note) ? "" : ": ") : "") + (existing.Note ?? "");
+                if (text.Length > 0) d.Children.Add(new Border { Background = Look.WarnSoft, CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 8), Child = T("🔖 " + text, 12.5, Look.Text) });
+            }
+        }
+
+        private void ShowSystem(SystemLayout s, StackPanel d, bool compact = false)
         {
             d.Children.Add(T(s.Name, 22, Look.Text, FontWeight.SemiBold));
+            if (!compact) MarkControls(d, s, null);
+            var marked = SystemBookmarks.Instance.ForSystem(s.Id64, s.Name).Where(b => b.IsBody).ToList();
+            if (marked.Count > 0) d.Children.Add(T("🔖 Bodies: " + string.Join(", ", marked.Select(b => b.ShortBody + (b.Reason != null ? " (" + b.Reason + ")" : ""))), 12, Look.Warn));
             Row(d, "Bodies", $"{s.Bodies.Count} known of {s.BodyCount}");
             Row(d, "Main star", s.MainStar?.SubType);
             if (s.Population > 0) Row(d, "Population", s.Population.ToString("N0", CultureInfo.CurrentCulture));
@@ -448,6 +482,8 @@ namespace EDToolbox
                 foreach (var b in valuable) d.Children.Add(Dock(T(ShortCr(b.EstimatedScan + b.EstimatedMapped), 12.5, Look.AccentText, FontWeight.SemiBold, false), T($"{SystemLayoutParser.ShortName(b.Name, s.Name)} · {b.SubType}{(b.Terraformable ? " (TF)" : "")}", 12.5, Look.Text, FontWeight.Normal, false)));
             }
 
+            var shown = layout;
+            if (!compact) DiscoveryInfo.FillSystem(d, s.Name, s.Id64, () => layout == shown);
             d.Children.Add(Kit.Dim(string.IsNullOrEmpty(s.Updated) ? "From your own journal scans." : "Updated " + s.Updated + ". Spansh (EDDN): only what players have scanned and uploaded.", 11));
         }
 
@@ -455,6 +491,15 @@ namespace EDToolbox
         {
             var color = BodyColor(b);
             d.Children.Add(Hz(12, new Ellipse { Width = 34, Height = 34, Fill = new SolidColorBrush(color) }, V(0, T(SystemLayoutParser.ShortName(b.Name, layout.Name), 20, Look.Text, FontWeight.SemiBold, false), Kit.Dim(b.SubType + (b.Terraformable && !b.IsStar ? " · terraformable" : ""), 12.5))));
+            if (!compact)
+            {
+                MarkControls(d, layout, b);
+                var shown = layout;
+                DiscoveryInfo.FillBody(d, layout.Name, b, () => layout == shown);
+            }
+            else if (SystemBookmarks.Instance.ForBody(layout.Id64, layout.Name, b) is SystemBookmark bm)
+                d.Children.Add(T("🔖 " + (bm.Reason ?? "Bookmarked") + (string.IsNullOrEmpty(bm.Note) ? "" : ": " + bm.Note), 12, Look.Warn));
+
             Row(d, "Distance", b.DistanceLs.HasValue ? $"{b.DistanceLs.Value:N1} ls" : null);
             if (b.IsStar)
             {

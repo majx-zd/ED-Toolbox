@@ -17,6 +17,7 @@ namespace EDToolbox
             ("system", "This system", () => new SystemPage()),
             ("survey", "Route survey", () => new SurveyPage()),
             ("nearby", "Nearby", () => new NearbyPage()),
+            ("bookmarks", "Bookmarks", () => new BookmarksPage()),
             ("places", "Places", () => new PlacesPage()),
             ("riches", "Road to Riches", () => new RichesPage())
         });
@@ -30,6 +31,8 @@ namespace EDToolbox
         private readonly HatchBar fssBar = new HatchBar { Height = 14, Margin = new Thickness(0, 4, 0, 0) };
         private readonly StackPanel history = new StackPanel { Spacing = 8 };
         private readonly StackPanel unsold = new StackPanel { Spacing = 8 };
+        private readonly StackPanel marks = new StackPanel { Spacing = 8 };
+        private string marksShown;
         private readonly SystemTree tree = new SystemTree();
         private readonly TextBlock treeStatus = Kit.Dim("", 11.5);
         private long shownAddress = -1;
@@ -44,6 +47,7 @@ namespace EDToolbox
 
         public override Control Tools => Hz(8,
             Btn("Copy name", () => Copy(this, LiveJournal.Instance.System.Name ?? ""), BtnKind.Ghost),
+            Btn("☆ Bookmark", BookmarkHere, BtnKind.Soft, "Mark this system (or one of its bodies) to come back to, with a note"),
             Btn("Spansh data", ShowSpansh, BtnKind.Soft, "Load what other players have scanned here (stations, settlements, all bodies)"),
             Btn("My scans", () =>
             {
@@ -59,12 +63,53 @@ namespace EDToolbox
             tree.StatusChanged += s => treeStatus.Text = s;
             var treeCard = Card(V(12, Dock(treeStatus, H("Bodies")), tree));
             tree.Height = 560;
-            var side = V(18, Card(V(10, CardHeader("History", "From all your journals"), history)), Card(V(10, CardHeader("Unsold data", "Sell at Universal Cartographics / Vista Genomics"), unsold)));
+            var side = V(18, Card(V(10, CardHeader("History", "From all your journals"), history)), Card(V(10, CardHeader("Unsold data", "Sell at Universal Cartographics / Vista Genomics"), unsold)), Card(V(10, CardHeader("Bookmarks & discovery", "Your notes, and who was here first"), marks)));
             var grid = Cols("3*,*", 18, treeCard, side);
             grid.VerticalAlignment = VerticalAlignment.Top;
             ((Control)side).MinWidth = 300;
             Content = Scroll(V(18, OverlayManager.Controls(OverlayContent.ExploreId, "the next jump target (visited or new) and this system's scan status"), tiles, grid, new Border { Height = 8 }));
-            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f);
+            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => SystemBookmarks.Instance.Changed += f);
+        }
+
+        private void BookmarkHere()
+        {
+            var lj = LiveJournal.Instance;
+            string name;
+            long id;
+            SystemLayout l;
+            lock (lj.Sync)
+            {
+                name = lj.System?.Name;
+                id = lj.System?.Address ?? 0;
+                l = lj.System?.ToLayout();
+            }
+
+            if (string.IsNullOrEmpty(name)) return;
+            // the Spansh tree knows bodies you haven't scanned yet
+            var spansh = tree.Layout;
+            if (spansh != null && spansh.Id64 == id && spansh.Bodies.Count > (l?.Bodies.Count ?? 0)) l = spansh;
+            _ = BookmarkDialog.Open(this, name, id, l);
+        }
+
+        /// <summary>Your bookmarks here and the discovery block; rebuilt only when the system or the bookmarks change.</summary>
+        private void Marks(ExploredSystem sys)
+        {
+            var list = SystemBookmarks.Instance.ForSystem(sys.Address, sys.Name);
+            var sig = sys.Address + "|" + string.Join(",", list.Select(b => b.Id + b.Updated.Ticks)) + "|" + sys.Bodies.Count;
+            if (sig == marksShown) return;
+            marksShown = sig;
+            marks.Children.Clear();
+            if (string.IsNullOrEmpty(sys.Name))
+            {
+                marks.Children.Add(Kit.Dim("Waiting for the game.", 12));
+                return;
+            }
+
+            var notes = BookmarkDialog.NotesFor(sys.Name, sys.Address, tree.Layout, this);
+            if (notes != null) marks.Children.Add(notes);
+            else marks.Children.Add(Kit.Dim("Not bookmarked. \"☆ Bookmark\" marks it (or one body) with a note on why to come back.", 11.5));
+            var addr = sys.Address;
+            DiscoveryInfo.FillSystem(marks, sys.Name, sys.Address, () => LiveJournal.Instance.System?.Address == addr);
         }
 
         private async void ShowSpansh()
@@ -172,6 +217,7 @@ namespace EDToolbox
                 history.Children.Add(Kit.Dim($"{db.Count:N0} systems in your history", 11.5));
             }
 
+            Marks(sys);
             unsold.Children.Clear();
             var carto = lj.UnsoldExplorationValue;
             unsold.Children.Add(KeyValue("Cartographics", carto > 0 ? $"{ShortCr(carto)} · {lj.UnsoldSystemCount} systems" : "nothing"));

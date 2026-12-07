@@ -20,7 +20,7 @@ namespace EDToolbox
     public class SystemMapWindow : Window
     {
         private static readonly string[] KindFilters = { "Ships", "Stars", "Planets", "Moons", "Stations", "Settlements", "Carriers" };
-        private static readonly string[] BodyFilters = { "Landable", "Bio", "Geo", "Rings", "Valuable", "Terraformable" };
+        private static readonly string[] BodyFilters = { "Landable", "Bio", "Geo", "Rings", "Valuable", "Terraformable", "Bookmarked" };
 
         private readonly Orrery orrery = new Orrery();
         private readonly HashSet<string> on = new HashSet<string>(KindFilters);
@@ -37,8 +37,14 @@ namespace EDToolbox
         private string source = "";
         private string focusCommander;
         private string shipsSig = "";
+        private string focusBody;
 
         public static void Open(long id64, string name) => new SystemMapWindow(id64, name, false).Show();
+
+        /// <summary>Opens a system and selects one body in it (a bookmarked body).</summary>
+        public static void Open(long id64, string name, string body) => new SystemMapWindow(id64, name, false) { focusBody = body }.Show();
+
+        private SystemBookmark MarkOf(OrreryItem it) => it?.Body == null || orrery.Layout == null ? null : SystemBookmarks.Instance.ForBody(orrery.Layout.Id64, orrery.Layout.Name, it.Body);
 
         /// <summary>Opens the system a friend (or you) is in and flies to their ship.</summary>
         public static void OpenFor(ShipPosition p)
@@ -140,6 +146,15 @@ namespace EDToolbox
             }, BtnKind.Ghost, "Back to the current positions"));
 
             orrery.Filter = Passes;
+            orrery.Marked = it => MarkOf(it) != null;
+            Action marksChanged = () => Ui(() =>
+            {
+                orrery.InvalidateVisual();
+                BuildList();
+                if (orrery.Selected != null) ShowDetails(orrery.Selected);
+            });
+            SystemBookmarks.Instance.Changed += marksChanged;
+            Closed += (s, e) => SystemBookmarks.Instance.Changed -= marksChanged;
             orrery.SelectionChanged += ShowDetails;
             var mapCard = new Border { CornerRadius = new CornerRadius(20), ClipToBounds = true, Child = orrery, BoxShadow = Look.CardShadow, Background = Brushes.Black };
             var note = Kit.Dim("Distances are compressed so moons and far companions fit; orbits use the real orbital elements, moved to the current time. Station and settlement positions are schematic.", 11);
@@ -243,6 +258,7 @@ namespace EDToolbox
             f == "Geo" ? "Only bodies with geological signals" :
             f == "Rings" ? "Only bodies with rings" :
             f == "Valuable" ? "Only high-value bodies (ELW, water / ammonia worlds, terraformables…)" :
+            f == "Bookmarked" ? "Only bodies you bookmarked (select a body and press \"☆ Bookmark\")" :
             "Only " + f.ToLowerInvariant() + " bodies";
 
         private Tap Pill(string name, bool active, string tip, Action<bool> changed = null)
@@ -277,6 +293,7 @@ namespace EDToolbox
             if (on.Contains("Rings") && !b.Rings.Any(r => !r.IsBelt)) return false;
             if (on.Contains("Valuable") && !b.Valuable) return false;
             if (on.Contains("Terraformable") && !b.Terraformable) return false;
+            if (on.Contains("Bookmarked") && (orrery.Layout == null || SystemBookmarks.Instance.ForBody(orrery.Layout.Id64, orrery.Layout.Name, b) == null)) return false;
             return true;
         }
 
@@ -390,6 +407,12 @@ namespace EDToolbox
                           (follow ? "   ·   follows your jumps" : "");
             ShowHint();
             BuildList();
+            if (focusBody != null)
+            {
+                var it = orrery.Items.FirstOrDefault(i => i.Body != null && string.Equals(i.Body.Name, focusBody, StringComparison.OrdinalIgnoreCase));
+                focusBody = null;
+                if (it != null) orrery.FocusOn(it);
+            }
         }
 
         // ------------------------------------------------------------------ list
@@ -446,6 +469,7 @@ namespace EDToolbox
                     if (it.Body.Count("Geological") > 0) badges.Add($"{it.Body.Count("Geological")} geo");
                     if (it.Body.Rings.Any(r => !r.IsBelt)) badges.Add("rings");
                     if (it.Body.Valuable) badges.Add("valuable");
+                    if (MarkOf(it) != null) badges.Add("🔖 bookmarked");
                 }
 
                 var sub = KindName(it) + (badges.Count > 0 ? " · " + string.Join(", ", badges) : "");
@@ -543,6 +567,14 @@ namespace EDToolbox
 
             var b = it.Body;
             details.Children.Add(Kit.Dim(KindName(it), 12.5));
+            var mark = MarkOf(it);
+            var layoutNow = orrery.Layout;
+            var markBtn = Btn(mark != null ? "🔖 Edit bookmark" : "☆ Bookmark this body", () => _ = BookmarkDialog.Open(this, layoutNow.Name, layoutNow.Id64, layoutNow, b, layoutNow.Coords),
+                mark != null ? BtnKind.Soft : BtnKind.Ghost, "Mark it to come back to, with a note (saved in ED Toolbox)");
+            markBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            details.Children.Add(markBtn);
+            if (mark != null && (mark.Reason != null || !string.IsNullOrEmpty(mark.Note)))
+                details.Children.Add(new Border { Background = Look.WarnSoft, CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 8), Child = T("🔖 " + (mark.Reason ?? "") + (mark.Reason != null && !string.IsNullOrEmpty(mark.Note) ? ": " : "") + (mark.Note ?? ""), 12.5, Look.Text) });
             void KV(string k, string v)
             {
                 if (!string.IsNullOrEmpty(v)) details.Children.Add(KeyValue(k, v));
