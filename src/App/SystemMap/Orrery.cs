@@ -121,6 +121,9 @@ namespace EDToolbox
         public bool ShowOrbits = true;
         public int LabelMode = 1;   // 0 none, 1 main, 2 all
         public Func<OrreryItem, bool> Filter = _ => true;
+        /// <summary>Bodies you bookmarked: drawn with a gold ring and a flag.</summary>
+        public Func<OrreryItem, bool> Marked;
+        public static readonly IBrush MarkBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x4A));
 
         // time
         public DateTime SimTime = DateTime.UtcNow;
@@ -1357,6 +1360,29 @@ namespace EDToolbox
                 if (it == null || !it.OnScreen || it.ScreenRadius > 260) return;
                 var r = Math.Max(it.ScreenRadius + 5, it.IsSmall ? 8 : 9);
                 ctx.DrawEllipse(null, new Pen(b, thick), it.Screen, r, r);
+            }
+
+            if (Marked != null)
+            {
+                var markPen = new Pen(MarkBrush, 1.6, new DashStyle(new double[] { 3, 2 }, 0));
+                foreach (var it in Items.Where(i => i.IsBody && i.Visible && i.OnScreen && i.ScreenRadius < 260 && Marked(i)))
+                {
+                    var r = Math.Max(it.ScreenRadius + 9, 12);
+                    ctx.DrawEllipse(null, markPen, it.Screen, r, r);
+                    var top = new Point(it.Screen.X, it.Screen.Y - r);
+                    var flag = new StreamGeometry();
+                    using (var gc = flag.Open())
+                    {
+                        gc.BeginFigure(new Point(top.X - 4, top.Y - 11), true);
+                        gc.LineTo(new Point(top.X + 4, top.Y - 11));
+                        gc.LineTo(new Point(top.X + 4, top.Y - 1));
+                        gc.LineTo(new Point(top.X, top.Y - 4));
+                        gc.LineTo(new Point(top.X - 4, top.Y - 1));
+                        gc.EndFigure(true);
+                    }
+
+                    ctx.DrawGeometry(MarkBrush, null, flag);
+                }
             }
 
             Ring(hover, new SolidColorBrush(Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF)), 1.2);

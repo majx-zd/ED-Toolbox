@@ -15,7 +15,7 @@ namespace EDToolbox
     {
         public string Name;
         public double X, Y, Z;
-        public string Kind;      // Visited, Route, Place, Guardian, Landmark, You, Found, Pin
+        public string Kind;      // Visited, Route, Place, Guardian, Landmark, You, Found, Pin, Bookmark
         public string Detail;
         public long Address;
         public IBrush Brush;
@@ -415,13 +415,28 @@ namespace EDToolbox
                     case "Route":
                         ctx.DrawEllipse(Look.Bg, new Pen(brush, 2), p, 4, 4);
                         break;
+                    case "Bookmark":
+                        // a small flag on a pole
+                        var f = new StreamGeometry();
+                        using (var fc = f.Open())
+                        {
+                            fc.BeginFigure(new Point(p.X - 1, p.Y - 13), true);
+                            fc.LineTo(new Point(p.X + 8, p.Y - 10));
+                            fc.LineTo(new Point(p.X - 1, p.Y - 6));
+                            fc.EndFigure(true);
+                        }
+
+                        ctx.DrawLine(new Pen(brush, 1.6), new Point(p.X - 1, p.Y), new Point(p.X - 1, p.Y - 13));
+                        ctx.DrawGeometry(brush, null, f);
+                        ctx.DrawEllipse(brush, null, p, 2.6, 2.6);
+                        break;
                     default:
                         ctx.DrawEllipse(brush, null, p, 4, 4);
                         break;
                 }
 
-                var showLabel = m.Kind == "Landmark" || (m.Kind == "Place" && scale > 0.25) || (m.Kind == "Found" && scale > 0.4) || (m.Kind == "Route" && scale > 0.6 && (m.Order == 0 || m.Order == route.Count - 1)) || (m.Kind == "Guardian" && scale > 0.6) || m.Kind == "Pin";
-                if (showLabel) TryLabel(ctx, m.Name, new Point(p.X + 8, p.Y - 7), m.Kind == "Landmark" ? 12 : 11, brush);
+                var showLabel = m.Kind == "Landmark" || (m.Kind == "Bookmark" && scale > 0.04) || (m.Kind == "Place" && scale > 0.25) || (m.Kind == "Found" && scale > 0.4) || (m.Kind == "Route" && scale > 0.6 && (m.Order == 0 || m.Order == route.Count - 1)) || (m.Kind == "Guardian" && scale > 0.6) || m.Kind == "Pin";
+                if (showLabel) TryLabel(ctx, m.Name, new Point(p.X + (m.Kind == "Bookmark" ? 10 : 8), p.Y - (m.Kind == "Bookmark" ? 14 : 7)), m.Kind == "Landmark" ? 12 : 11, brush);
             }
 
             // friends' ships: an arrowhead with their name, above everything but you

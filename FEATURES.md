@@ -51,6 +51,12 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
   - Highlights systems with valuable bodies, exobiology, or both
   - Shows which bodies they are
   - FSS % from Spansh and your own scan %
+  - Who discovered each system (EDSM), and a "Bookmarked" filter
+- **Bookmarks:** mark a system, or one body in it, with a reason (exobiology, first footfall, valuable, undiscovered…) and a note on why you want to come back
+  - Add them from This system, Route survey, any system's layout, the Galaxy map or the 3D system map
+  - Gold flags on the Galaxy map ("Bookmarks" layer), marked bodies in the 3D system map ("Bookmarked" filter)
+  - Exploration → Bookmarks lists them with your notes, search, reason filter and distance; saved in ED Toolbox only (the game has no API for galaxy map bookmarks)
+- **Discovery info:** first discovered by (commander and date, from EDSM) on the Galaxy map, in layouts and Bookmarks; for the system you're in, which bodies were never discovered, mapped or walked on (journal)
 - **Nearby:** systems around you with filters (bio, valuables, traders, brokers, Interstellar Factors, Powerplay…)
 - **Places, Guardian sites and landmarks**
 - **Road to Riches:** Spansh plans a route through nearby systems with terraformables, water, ammonia and earth-like worlds
