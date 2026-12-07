@@ -849,7 +849,7 @@ namespace EDToolbox
             // target haul list
             var lists = SharedSync.Instance.Lists().Select(l => l.Name).ToList();
             listName ??= lists.FirstOrDefault() ?? plan.System;
-            var target = new AutoCompleteBox { Text = listName, ItemsSource = lists, Watermark = "Haul list name", FilterMode = AutoCompleteFilterMode.ContainsOrdinal, MinimumPrefixLength = 0, Width = 220 };
+            var target = FillOnPick(new AutoCompleteBox { Text = listName, ItemsSource = lists, Watermark = "Haul list name", FilterMode = AutoCompleteFilterMode.ContainsOrdinal, MinimumPrefixLength = 0, Width = 220 });
             target.TextChanged += (o, e) => listName = target.Text;
             var addSel = Btn("Shopping list +", () =>
             {

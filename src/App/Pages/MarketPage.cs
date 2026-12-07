@@ -314,7 +314,15 @@ namespace EDToolbox
         {
             near.Width = 260;
             commodity.ItemsSource = MarketData.CommodityNames();
-            commodity.GotFocus += (s, e) => commodity.ItemsSource = MarketData.CommodityNames();
+            FillOnPick(commodity);
+            // Refresh the list (new names seen in markets) only when the text field itself gets focus with the list closed:
+            // focus moving into the drop-down also bubbles GotFocus here, and swapping the list then ate the clicked item.
+            commodity.GotFocus += (s, e) =>
+            {
+                if (commodity.IsDropDownOpen || e.Source is not TextBox) return;
+                var names = MarketData.CommodityNames();
+                if (commodity.ItemsSource is not System.Collections.Generic.List<string> cur || cur.Count != names.Count) commodity.ItemsSource = names;
+            };
             commodity.KeyDown += (s, e) =>
             {
                 if (e.Key == Avalonia.Input.Key.Enter && !commodity.IsDropDownOpen) Search();
@@ -341,6 +349,7 @@ namespace EDToolbox
             if (from.Length == 0) from = MarketPages.Here() ?? "Sol";
             var r = double.TryParse((radius.Text ?? "").Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? Math.Max(5, Math.Min(500, v)) : 40;
             var buying = mode.Selected == "buy";
+            var largePad = large.IsChecked == true; // read here: controls can only be touched on the UI thread
             cts?.Cancel();
             var my = cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             results.Children.Clear();
@@ -348,7 +357,7 @@ namespace EDToolbox
             try
             {
                 var progress = new Progress<string>(m => status.Text = m);
-                var (hits, source) = await Task.Run(() => MarketData.FindAsync(from, null, what, buying, r, large.IsChecked == true, progress, my.Token));
+                var (hits, source) = await Task.Run(() => MarketData.FindAsync(from, null, what, buying, r, largePad, progress, my.Token));
                 if (my.IsCancellationRequested) return;
                 subtitle = $"{(buying ? "Buy" : "Sell")} {what} near {from}";
                 NotifyHeader();
