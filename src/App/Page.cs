@@ -122,15 +122,17 @@ namespace EDToolbox
         {
             get
             {
-                tools.Children.Clear();
-                if (current?.Tools is Control t)
+                var wanted = current?.Tools is Control t ? new Control[] { t, tabs } : new Control[] { tabs };
+                if (!tools.Children.SequenceEqual(wanted))
                 {
-                    Kit.Detach(t);
-                    tools.Children.Add(t);
+                    tools.Children.Clear();
+                    foreach (var c in wanted)
+                    {
+                        Kit.Detach(c);
+                        tools.Children.Add(c);
+                    }
                 }
 
-                Kit.Detach(tabs);
-                tools.Children.Add(tabs);
                 return tools;
             }
         }

@@ -140,8 +140,9 @@ namespace EDToolbox
 
     public class DockedMarketView : Page
     {
-        private readonly TextBox filter = Input("Filter commodities…", null, 260);
+        private readonly AutoCompleteBox filter = FillOnPick(new AutoCompleteBox { Watermark = "Filter commodities…", Width = 260, MinHeight = 38, CornerRadius = new CornerRadius(18), FilterMode = AutoCompleteFilterMode.ContainsOrdinal, MinimumPrefixLength = 1, MaxDropDownHeight = 340 });
         private readonly CheckBox traded = new CheckBox { Content = "Only traded here", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+        private DockedMarket suggestFor;
         private readonly Segmented group = MarketPages.GroupSelector();
         private readonly ContentControl body = new ContentControl();
         private readonly StackPanel head = new StackPanel { Spacing = 2 };
@@ -179,6 +180,14 @@ namespace EDToolbox
             head.Children.Add(Hz(10, T(m.Station ?? "?", 20, Look.Text, FontWeight.SemiBold, false), Chip(m.StationType ?? "", Look.Surface2, Look.Dim, 11)));
             head.Children.Add(BlueprintCard.SystemLink(m.System ?? ""));
             head.Children.Add(Kit.Dim($"{m.Items.Count(i => i.BuyPrice > 0)} for sale · {m.Items.Count(i => i.SellPrice > 0 && i.Demand > 0)} wanted · read {Ago(m.Time.ToUniversalTime())}", 11.5));
+            // Suggestions = this market's commodities. Only swap the list when the market itself changes: this runs on every
+            // letter typed, and replacing ItemsSource while the drop-down is open closes it.
+            if (!ReferenceEquals(suggestFor, m))
+            {
+                suggestFor = m;
+                filter.ItemsSource = m.Items.Select(i => i.Name).Where(n => !string.IsNullOrEmpty(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
+            }
+
             body.Content = MarketPages.Table(m.Items, filter.Text, traded.IsChecked == true, group.Selected);
         }
     }
