@@ -200,7 +200,16 @@ namespace EDToolbox
             e.Handled = true;
         }
 
-        private IEnumerable<GalaxyMarker> Visible() => Markers.Where(m => !Hidden.Contains(m.Kind));
+        /// <summary>When above 0, only markers within this many ly of you (in 3D) are shown.</summary>
+        public double NearOnly;
+
+        private IEnumerable<GalaxyMarker> Visible()
+        {
+            var me = Me;
+            var r2 = NearOnly * NearOnly;
+            if (NearOnly <= 0 || me == null) return Markers.Where(m => !Hidden.Contains(m.Kind));
+            return Markers.Where(m => !Hidden.Contains(m.Kind) && (m.X - me[0]) * (m.X - me[0]) + (m.Y - me[1]) * (m.Y - me[1]) + (m.Z - me[2]) * (m.Z - me[2]) <= r2 + 0.001);
+        }
 
         private GalaxyMarker HitTest(Point p)
         {
@@ -378,10 +387,18 @@ namespace EDToolbox
 
             // player colonies (and the systems in a colonisation range list): rings, filled when populated
             var ring = Math.Max(2.6, Math.Min(6, scale * 3.5));
+            var far = scale < 0.6; // zoomed out over thousands of colonies: plain dots, drawn fast
+            var colonyDot = scale < 0.05 ? 1.6 : 2.4;
             foreach (var m in visible.Where(m => m.Kind == "Colony" || m.Kind == "InRange"))
             {
                 var p = ToScreen(m.X, m.Z);
                 if (!OnScreen(p)) continue;
+                if (far && m.Kind == "Colony")
+                {
+                    ctx.FillRectangle(m.Brush ?? ColonyBrush, new Rect(p.X - colonyDot / 2, p.Y - colonyDot / 2, colonyDot, colonyDot));
+                    continue;
+                }
+
                 var b = m.Brush ?? ColonyBrush;
                 var filled = m.Order == 1;
                 var r = m.Kind == "InRange" ? Math.Max(ring, 4.5) : ring;
