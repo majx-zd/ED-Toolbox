@@ -430,20 +430,29 @@ namespace EDToolbox
             title.Text = current.Title;
             subtitle.Text = current.Subtitle ?? "";
             subtitle.IsVisible = !string.IsNullOrEmpty(current.Subtitle);
-            tools.Children.Clear();
+            // Pages call this on every refresh (e.g. each letter typed in a filter box). Re-hosting a control that is already
+            // in place detaches it from the window for a moment, which takes keyboard focus away from it, so only move what changed.
             var t = current.Tools;
-            if (t != null)
+            popOut ??= Icon("⧉", "Pop out into its own window (second monitor)", PopOutCurrent, 38);
+            var wanted = t != null ? new Control[] { t, popOut } : new Control[] { popOut };
+            if (!tools.Children.SequenceEqual(wanted))
             {
-                Kit.Detach(t);
-                tools.Children.Add(t);
+                tools.Children.Clear();
+                foreach (var c in wanted)
+                {
+                    Kit.Detach(c);
+                    tools.Children.Add(c);
+                }
             }
 
-            popOut ??= Icon("⧉", "Pop out into its own window (second monitor)", PopOutCurrent, 38);
-            tools.Children.Add(popOut);
-            filterHost.Content = null;
             var f = current.FilterBar;
-            if (f != null) Kit.Detach(f);
-            filterHost.Content = f;
+            if (!ReferenceEquals(filterHost.Content, f))
+            {
+                filterHost.Content = null;
+                if (f != null) Kit.Detach(f);
+                filterHost.Content = f;
+            }
+
             filterHost.IsVisible = f != null;
         }
 
@@ -712,8 +721,9 @@ namespace EDToolbox
             var tools = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
             void SetTools()
             {
-                tools.Content = null;
                 var t = page.Tools;
+                if (ReferenceEquals(tools.Content, t)) return;   // re-hosting would steal focus from a box being typed in
+                tools.Content = null;
                 if (t != null) Kit.Detach(t);
                 tools.Content = t;
             }
@@ -721,10 +731,14 @@ namespace EDToolbox
             var filters = new ContentControl { Margin = new Thickness(0, 12, 0, 0) };
             void SetFilters()
             {
-                filters.Content = null;
                 var f = page.FilterBar;
-                if (f != null) Kit.Detach(f);
-                filters.Content = f;
+                if (!ReferenceEquals(filters.Content, f))
+                {
+                    filters.Content = null;
+                    if (f != null) Kit.Detach(f);
+                    filters.Content = f;
+                }
+
                 filters.IsVisible = f != null;
             }
 
