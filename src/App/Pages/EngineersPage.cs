@@ -307,7 +307,7 @@ namespace EDToolbox
                             Normal = on ? (locked ? Look.Warn : Look.ActivePill) : Look.Surface2
                         };
                         b.Paint();
-                        ToolTip.SetTip(b, MaterialsTip($"{pin.Label}: G1 to G{grade} (one roll each)", EngineerData.GradeMaterials(pin.Blueprint, grade)) is Control tipC
+                        ToolTip.SetTip(b, MaterialsTip($"{pin.Label}: G1 to G{grade} (typical rolls)", EngineerData.Sum(EngineerData.GradeCosts(pin.Blueprint, grade, s))) is Control tipC
                             ? V(4, tipC, locked ? T($"Your access with {key} is G{Math.Max(remote, 0)}: G{grade} needs more reputation (craft here).", 11, Look.Warn, FontWeight.Medium) : null) : null);
                         b.Click += () => ed.SetPlan(key, grade);
                         gradeRow.Children.Add(b);
@@ -339,19 +339,46 @@ namespace EDToolbox
                         card.Children.Add(V(4, Kit.Dim("Pinned experimental effect", 11.5), expBox));
                     }
 
-                    // materials: G1..target, plus the experimental
-                    var gradeMats = EngineerData.GradeMaterials(pin.Blueprint, target);
+                    // materials: per grade (recipe × typical rolls for where you stand with this engineer), the total, plus the experimental
+                    var costs = EngineerData.GradeCosts(pin.Blueprint, target, s);
+                    var gradeMats = EngineerData.Sum(costs);
                     var exp = plan.Experimental != null && OutfittingData.Instance.Specials.TryGetValue(plan.Experimental, out var spDef) ? spDef : null;
                     var matCounts = Counts();
                     var mats = new StackPanel { Spacing = 3 };
                     var missing = gradeMats.Count(kv => Have(matCounts, kv.Key) < kv.Value) + (exp?.Components.Count(kv => Have(matCounts, kv.Key) < kv.Value) ?? 0);
-                    mats.Children.Add(Dock(missing == 0 ? Good("all in hand") : Warn($"{missing} short"), Kit.Dim($"Materials G1–G{target} (one roll each)", 11.5)));
+                    mats.Children.Add(Dock(missing == 0 ? Good("all in hand") : Warn($"{missing} short"), Kit.Dim($"Materials G1–G{target} (typical rolls)", 11.5)));
+                    var running = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var c in costs)
+                    {
+                        var rollsText = $"{c.Rolls} roll{(c.Rolls == 1 ? "" : "s")} · " + (c.Leveled ? "leveled" : "first time");
+                        var head = Dock(T(rollsText, 10.5, c.Leveled ? Look.Good : Look.Warn, FontWeight.Medium, false), T("G" + c.Grade, 11.5, GradeBrush(c.Grade), FontWeight.SemiBold, false));
+                        head.Margin = new Thickness(0, 4, 0, 0);
+                        ToolTip.SetTip(head, c.Leveled
+                            ? $"You're past G{c.Grade} with {key}: about {c.Rolls} roll{(c.Rolls == 1 ? "" : "s")} fill this grade."
+                            : $"You're still earning reputation with {key} at G{c.Grade}: rolls fill less, about {c.Rolls} to complete it (and level them up).");
+                        mats.Children.Add(head);
+                        foreach (var kv in c.Total.OrderBy(k => k.Key))
+                        {
+                            running[kv.Key] = (running.TryGetValue(kv.Key, out var r0) ? r0 : 0) + kv.Value;
+                            var enough = Have(matCounts, kv.Key) >= running[kv.Key];
+                            var per = c.PerRoll[kv.Key];
+                            mats.Children.Add(Dock(T(c.Rolls > 1 ? $"{per} × {c.Rolls} = {kv.Value}" : $"{kv.Value}", 11.5, enough ? Look.Dim : Look.Bad, FontWeight.Medium, false),
+                                T(kv.Key, 11.5, Look.Dim, FontWeight.Normal, false)));
+                        }
+                    }
+
+                    mats.Children.Add(new Border { Margin = new Thickness(0, 6, 0, 1), Child = T($"Total G1–G{target} · ~{costs.Sum(c => c.Rolls)} rolls", 11.5, Look.Text, FontWeight.SemiBold, false) });
                     foreach (var kv in gradeMats.OrderBy(k => k.Key)) mats.Children.Add(MatRow(kv.Key, kv.Value, matCounts));
                     if (exp != null)
                     {
                         mats.Children.Add(new Border { Margin = new Thickness(0, 5, 0, 1), Child = T("★ " + exp.Name, 11.5, Look.Purple, FontWeight.SemiBold, false) });
                         foreach (var kv in exp.Components.OrderBy(k => k.Key)) mats.Children.Add(MatRow(kv.Key, kv.Value, matCounts));
                     }
+
+                    var note = T("Rolls are random in game; counts are typical. First-time grades take more while you earn reputation with the engineer.", 10, Look.Faint, FontWeight.Normal);
+                    note.TextWrapping = TextWrapping.Wrap;
+                    note.Margin = new Thickness(0, 4, 0, 0);
+                    mats.Children.Add(note);
 
                     var all = new Dictionary<string, int>(gradeMats, StringComparer.OrdinalIgnoreCase);
                     if (exp != null)
