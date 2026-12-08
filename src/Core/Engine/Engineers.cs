@@ -272,6 +272,65 @@ namespace EDEngineer.Outfitting.Engine
                        .SelectMany(g => g.Specials).Distinct().Select(k => data.Specials.TryGetValue(k, out var s) ? s : null).Where(s => s != null).OrderBy(s => s.Name).ToList();
         }
 
+        /// <summary>
+        /// Typical rolls to complete each grade (index = grade). Frontier doesn't publish these and every roll is random, so
+        /// they are community averages (Frontier forums, Steam). "Leveled": the engineer is already past that grade with you
+        /// (or at grade 5 access), so each roll fills a lot of the grade. "First time": you're still earning reputation at
+        /// that grade, so rolls fill less and it takes a few more.
+        /// </summary>
+        public static readonly int[] RollsLeveled = { 0, 1, 2, 3, 4, 7 };
+        public static readonly int[] RollsFirstTime = { 0, 3, 4, 5, 6, 10 };
+
+        /// <summary>True when the engineer is already leveled past this grade with you (rank above it, or grade 5 access).</summary>
+        public static bool GradeLeveled(EngineerStatus s, int grade) => s != null && (s.Rank > grade || s.Rank >= 5);
+
+        public static int Rolls(EngineerStatus s, int grade)
+        {
+            var g = Math.Max(1, Math.Min(5, grade));
+            return GradeLeveled(s, g) ? RollsLeveled[g] : RollsFirstTime[g];
+        }
+
+        public class GradeCost
+        {
+            public int Grade;
+            public int Rolls;
+            public bool Leveled;
+            /// <summary>Materials for one roll.</summary>
+            public Dictionary<string, int> PerRoll = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Per roll × rolls.</summary>
+            public Dictionary<string, int> Total = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Per-grade cost of G1..grade with this engineer, using the typical roll counts for where you stand with them.</summary>
+        public static List<GradeCost> GradeCosts(string blueprint, int grade, EngineerStatus s)
+        {
+            var list = new List<GradeCost>();
+            if (!OutfittingData.Instance.Blueprints.TryGetValue(blueprint, out var bp)) return list;
+            foreach (var g in bp.Grades.Where(g => g.Key <= grade).OrderBy(g => g.Key))
+            {
+                var c = new GradeCost { Grade = g.Key, Rolls = Rolls(s, g.Key), Leveled = GradeLeveled(s, g.Key) };
+                foreach (var m in g.Value.Components)
+                {
+                    c.PerRoll[m.Key] = m.Value;
+                    c.Total[m.Key] = m.Value * c.Rolls;
+                }
+
+                list.Add(c);
+            }
+
+            return list;
+        }
+
+        /// <summary>Sum of the per-grade totals.</summary>
+        public static Dictionary<string, int> Sum(IEnumerable<GradeCost> costs)
+        {
+            var totals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in costs)
+            foreach (var m in c.Total)
+                totals[m.Key] = (totals.TryGetValue(m.Key, out var n) ? n : 0) + m.Value;
+            return totals;
+        }
+
         /// <summary>Materials for G1..grade of a blueprint, one roll each.</summary>
         public static Dictionary<string, int> GradeMaterials(string blueprint, int grade)
         {

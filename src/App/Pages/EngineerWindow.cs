@@ -342,7 +342,7 @@ namespace EDToolbox
         }
 
         /// <summary>One module type at this engineer: every blueprint with effects and materials per grade, and the experimentals.</summary>
-        private Control ModuleDetails(string module, int maxGrade, int canNow, Dictionary<string, int> counts)
+        private Control ModuleDetails(string module, int maxGrade, int canNow, Dictionary<string, int> counts, EngineerStatus st)
         {
             var data = OutfittingData.Instance;
             var groups = data.Groups.Values.Where(g => string.Equals(g.Name, module, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -387,8 +387,9 @@ namespace EDToolbox
 
                 box.Children.Add(Kit.Dim("Materials per roll (you have):", 10.5));
                 box.Children.Add(grid);
-                var total = EngineerData.GradeMaterials(key, top);
-                var tip = EngineersPage.MaterialsTip($"{bp.Name}: G1 to G{top}, one roll each", total);
+                var costs = EngineerData.GradeCosts(key, top, st);
+                box.Children.Add(Kit.Dim("Typical rolls here: " + string.Join(", ", costs.Select(c => $"G{c.Grade} {c.Rolls}" + (c.Leveled ? "" : " (first time)"))) + ". Hover for the total.", 10.5));
+                var tip = EngineersPage.MaterialsTip($"{bp.Name}: G1 to G{top}, typical rolls", EngineerData.Sum(costs));
                 var inset = Inset(box, 10);
                 if (tip != null) ToolTip.SetTip(inset, tip);
                 p.Children.Add(inset);
@@ -454,7 +455,7 @@ namespace EDToolbox
                     Build();
                 };
                 p.Children.Add(tap);
-                if (open) p.Children.Add(ModuleDetails(m.Key, m.Value, can, counts));
+                if (open) p.Children.Add(ModuleDetails(m.Key, m.Value, can, counts, s));
                 p.Children.Add(new Border { Height = 1, Background = Look.Line, Opacity = 0.6 });
             }
 
