@@ -122,6 +122,13 @@ namespace EDEngineer.Outfitting.Engine
         public List<NearStation> Stations { get; set; } = new List<NearStation>();
         public List<SignalBody> SignalBodies { get; set; } = new List<SignalBody>();
         public string Updated { get; set; }
+        /// <summary>Spansh "is_colonised": a player colony (claimed through system colonisation). Null when Spansh doesn't say.</summary>
+        public bool? IsColonised { get; set; }
+        /// <summary>Spansh "is_being_colonised": construction going on in the system right now.</summary>
+        public bool IsBeingColonised { get; set; }
+        /// <summary>Spansh "nearest_populated_distance" (only given for unpopulated systems).</summary>
+        public double? NearestPopulated { get; set; }
+        public bool NeedsPermit { get; set; }
 
         public string MainStar => Bodies.FirstOrDefault(b => b.MainStar)?.SubType ?? Bodies.FirstOrDefault(b => b.Type == "Star")?.SubType;
         public long Value => Math.Max(EstimatedScan + EstimatedMapping, Bodies.Sum(b => b.Value));
@@ -317,6 +324,23 @@ namespace EDEngineer.Outfitting.Engine
                 if (rows == null || rows.Count == 0) break;
                 result.AddRange(ParseSystems(rows));
                 if (rows.Count < 100) break;
+            }
+
+            return result;
+        }
+
+        /// <summary>Player-colonised systems around a point (Spansh "is_colonised" filter), nearest first.</summary>
+        public static async Task<List<NearSystem>> SearchColonisedSystemsAsync(double[] coords, double radius, int maxSystems, CancellationToken token)
+        {
+            var extra = new JObject { ["is_colonised"] = new JObject { ["value"] = true } };
+            var result = new List<NearSystem>();
+            for (var page = 0; result.Count < maxSystems; page++)
+            {
+                var json = await Post("/systems/search", SearchBody(null, coords, radius, page, 250, extra), token).ConfigureAwait(false);
+                var rows = json["results"] as JArray;
+                if (rows == null || rows.Count == 0) break;
+                result.AddRange(ParseSystems(rows));
+                if (rows.Count < 250) break;
             }
 
             return result;
@@ -568,7 +592,11 @@ namespace EDEngineer.Outfitting.Engine
                     BodyCount = IntOf(r["body_count"]),
                     EstimatedScan = LongOf(r["estimated_scan_value"]),
                     EstimatedMapping = LongOf(r["estimated_mapping_value"]),
-                    Updated = Str(r["updated_at"])
+                    Updated = Str(r["updated_at"]),
+                    IsColonised = r["is_colonised"] != null && r["is_colonised"].Type == JTokenType.Boolean ? (bool?)(bool)r["is_colonised"] : null,
+                    IsBeingColonised = Bool(r["is_being_colonised"]),
+                    NearestPopulated = Num(r["nearest_populated_distance"]),
+                    NeedsPermit = Bool(r["needs_permit"])
                 };
 
                 if (r["bodies"] is JArray bodies)

@@ -15,7 +15,7 @@ namespace EDToolbox
     {
         public string Name;
         public double X, Y, Z;
-        public string Kind;      // Visited, Route, Place, Guardian, Landmark, You, Found, Pin, Bookmark
+        public string Kind;      // Visited, Route, Place, Guardian, Landmark, You, Found, Pin, Bookmark, Colony, InRange
         public string Detail;
         public long Address;
         public IBrush Brush;
@@ -29,6 +29,7 @@ namespace EDToolbox
     /// </summary>
     public class GalaxyMap : Control
     {
+        public static readonly SolidColorBrush ColonyBrush = new SolidColorBrush(Color.FromRgb(0x22, 0xD3, 0xEE));
         public static readonly double[] SagA = { 25.21875, -20.90625, 25899.96875 };
         private const double GalaxyRadius = 46000;
         private static WriteableBitmap galaxy;
@@ -38,6 +39,9 @@ namespace EDToolbox
         public double[] Me;
         public double JumpRange;
         public GalaxyMarker Selected;
+        /// <summary>Colonisation range circle (centre x, y, z and radius in ly), drawn dashed; null = none.</summary>
+        public double[] RangeCentre;
+        public double RangeRadius = 15;
         public (double x, double z)? Clicked;
         public event Action<GalaxyMarker> MarkerClicked;
         public event Action<double, double> EmptyClicked;
@@ -363,6 +367,28 @@ namespace EDToolbox
                 if (scale > 2.2) TryLabel(ctx, m.Name, new Point(p.X + square / 2 + 3, p.Y - 7), 10.5, m.Brush ?? Look.Purple);
             }
 
+            // colonisation range around the selected system
+            if (RangeCentre != null && RangeRadius * scale > 3)
+            {
+                var c = ToScreen(RangeCentre[0], RangeCentre[2]);
+                var col = ColonyBrush.Color;
+                ctx.DrawEllipse(new SolidColorBrush(Color.FromArgb(0x12, col.R, col.G, col.B)), new Pen(ColonyBrush, 1.4) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) }, c, RangeRadius * scale, RangeRadius * scale);
+                if (RangeRadius * scale > 40) TryLabel(ctx, $"{RangeRadius:0} ly", new Point(c.X + RangeRadius * scale * 0.71 + 4, c.Y - RangeRadius * scale * 0.71 - 8), 10.5, ColonyBrush);
+            }
+
+            // player colonies (and the systems in a colonisation range list): rings, filled when populated
+            var ring = Math.Max(2.6, Math.Min(6, scale * 3.5));
+            foreach (var m in visible.Where(m => m.Kind == "Colony" || m.Kind == "InRange"))
+            {
+                var p = ToScreen(m.X, m.Z);
+                if (!OnScreen(p)) continue;
+                var b = m.Brush ?? ColonyBrush;
+                var filled = m.Order == 1;
+                var r = m.Kind == "InRange" ? Math.Max(ring, 4.5) : ring;
+                ctx.DrawEllipse(filled ? b : Look.Bg, new Pen(b, filled ? 1 : 1.6), p, r, r);
+                if (m.Kind == "InRange" ? scale > 3 : scale > 2.2) TryLabel(ctx, m.Name, new Point(p.X + r + 3, p.Y - 7), 10.5, b);
+            }
+
             // Thargoid war states: hexagons under the named markers
             var hex = Math.Max(3.5, Math.Min(9, scale * 6));
             foreach (var m in visible.Where(m => m.Kind == "Thargoid"))
@@ -385,7 +411,7 @@ namespace EDToolbox
             }
 
             // named markers
-            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power" && m.Kind != "Thargoid" && m.Kind != "Titan" && m.Kind != "Friend"))
+            foreach (var m in visible.Where(m => m.Kind != "Visited" && m.Kind != "Power" && m.Kind != "Thargoid" && m.Kind != "Titan" && m.Kind != "Friend" && m.Kind != "Colony" && m.Kind != "InRange"))
             {
                 var p = ToScreen(m.X, m.Z);
                 if (!OnScreen(p)) continue;
