@@ -369,6 +369,42 @@ namespace EDToolbox
             return box;
         }
 
+        /// <summary>
+        /// Keeps a table's column header in view while the page scrolls: once the header would scroll off the top of the
+        /// enclosing ScrollViewer it is shifted down to stay pinned there, until the end of <paramref name="table"/> is reached.
+        /// </summary>
+        public static void StickyHeader(Border header, Control table)
+        {
+            header.ZIndex = 10;
+            header.Background ??= Look.Surface;
+            var shift = new TranslateTransform();
+            header.RenderTransform = shift;
+            ScrollViewer sv = null;
+            void Update()
+            {
+                if (sv == null || !table.IsAttachedToVisualTree()) return;
+                var top = table.TranslatePoint(new Point(0, 0), sv);
+                if (top == null) return;
+                var max = Math.Max(0, table.Bounds.Height - header.Bounds.Height * 2);
+                var y = Math.Min(Math.Max(0, -top.Value.Y), max);
+                if (Math.Abs(shift.Y - y) > 0.1) shift.Y = y;
+            }
+
+            void Changed(object s, ScrollChangedEventArgs e) => Update();
+            header.AttachedToVisualTree += (s, e) =>
+            {
+                sv = header.FindAncestorOfType<ScrollViewer>();
+                if (sv == null) return;
+                sv.ScrollChanged += Changed;
+                Dispatcher.UIThread.Post(Update, DispatcherPriority.Loaded);
+            };
+            header.DetachedFromVisualTree += (s, e) =>
+            {
+                if (sv != null) sv.ScrollChanged -= Changed;
+                sv = null;
+            };
+        }
+
         public static ScrollViewer Scroll(Control content) => new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
         // ------------------------------------------------------------------ misc

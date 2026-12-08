@@ -81,7 +81,9 @@ namespace EDToolbox
             ic.ItemsSource = list;
             var n = list.OfType<MarketItem>().Count();
             var note = Kit.Dim(n == 0 ? (group == "held" ? "You don't hold anything this market trades." : group == "deals" ? "No prices better than the galactic average here." : "Nothing matches.") : $"{n} commodities · green = buy price 15% under average / sell price 10% over average", 11);
-            return V(4, head, ic, note);
+            var table = V(4, head, ic, note);
+            Kit.StickyHeader(head, table);
+            return table;
         }
 
         private static string P(long v) => v > 0 ? v.ToString("N0", CultureInfo.InvariantCulture) : "–";
