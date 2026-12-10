@@ -275,6 +275,65 @@ namespace EDEngineer.Outfitting.Engine
             return (done, Math.Max(known, predicted));
         }
 
+        /// <summary>True for a stand-in built from Spansh data (no Scan event of yours).</summary>
+        public bool FromKnown { get; set; }
+
+        /// <summary>A stand-in for a body only Spansh knows, carrying what the journal did record for it.</summary>
+        public static ExploredBody FromLayout(LayoutBody l, ExploredBody mine)
+        {
+            var b = new ExploredBody
+            {
+                FromKnown = true,
+                BodyId = l.BodyId,
+                Name = l.Name,
+                IsStar = l.IsStar,
+                SubType = l.SubType,
+                Terraform = l.Terraforming,
+                MassEM = l.EarthMasses,
+                StellarMass = l.SolarMasses,
+                Gravity = l.Gravity,
+                Temperature = l.Temperature,
+                RadiusKm = l.Radius,
+                PressureAtm = l.Pressure,
+                Atmosphere = l.Atmosphere,
+                Volcanism = l.Volcanism,
+                Landable = l.Landable,
+                Materials = l.Materials ?? new Dictionary<string, double>(),
+                WasDiscovered = true,          // Spansh knows it, so someone got there first
+                WasMapped = mine?.WasMapped,
+                WasFootfalled = mine?.WasFootfalled ?? l.WasFootfalled,
+                FootfallByMe = mine?.FootfallByMe ?? false,
+                PlanetClassRaw = l.PlanetClassRaw,
+                AtmosphereType = l.AtmosphereType,
+                StarTypeRaw = l.StarTypeRaw,
+                AtmosphereComposition = l.AtmosphereComposition ?? new Dictionary<string, double>(),
+                Scanned = false,
+                MappedByMe = mine?.MappedByMe ?? false,
+                MappedEfficiently = mine?.MappedEfficiently ?? false,
+                DistanceLs = l.DistanceLs ?? mine?.DistanceLs,
+                MainStar = l.MainStar,
+                Genuses = mine != null && mine.Genuses.Count > 0 ? mine.Genuses : (l.Genuses ?? new List<string>()),
+                Organics = mine?.Organics ?? new Dictionary<string, ExoSpecies>(StringComparer.OrdinalIgnoreCase),
+                ParentIds = l.ParentIds ?? new List<int>(),
+                Rings = l.Rings ?? new List<LayoutRing>(),
+                Pois = mine?.Pois ?? new List<SurfacePoi>(),
+                SemiMajorAxisAu = l.SemiMajorAxisAu,
+                Eccentricity = l.Eccentricity,
+                InclinationDeg = l.InclinationDeg,
+                ArgPeriapsisDeg = l.ArgPeriapsisDeg,
+                AscendingNodeDeg = l.AscendingNodeDeg,
+                MeanAnomalyDeg = l.MeanAnomalyDeg,
+                MeanAnomalyTime = l.MeanAnomalyTime,
+                OrbitDays = l.OrbitDays,
+                RotationDays = l.RotationDays,
+                AxialTiltRad = l.AxialTiltRad,
+                TidallyLocked = l.TidallyLocked,
+            };
+            foreach (var kv in l.Signals ?? new Dictionary<string, int>()) b.Signals[kv.Key] = kv.Value;
+            if (mine != null) foreach (var kv in mine.Signals) b.Signals[kv.Key] = kv.Value;
+            return b;
+        }
+
         public bool Valuable => !IsStar && (SubType == "Earth-like world" || SubType == "Water world" || SubType == "Ammonia world" || ToLayout().Terraformable || ScanValue >= 300_000);
     }
 
@@ -361,6 +420,33 @@ namespace EDEngineer.Outfitting.Engine
         }
 
         public long TotalPayout => Bodies.Values.Sum(b => b.EstimatedPayout);
+
+        /// <summary>
+        /// The game writes no Scan event for bodies the honk reveals in an already-known system (FSS shows 100%
+        /// but the journal holds nothing to price). Fills those gaps from a Spansh layout: your own scans always
+        /// win; bodies only Spansh knows become stand-ins that keep what the journal did record for them (signals,
+        /// DSS mapping, organics). The stand-ins are new objects, never stored in <see cref="Bodies"/>.
+        /// </summary>
+        public List<ExploredBody> WithKnown(SystemLayout known, out int fromKnown)
+        {
+            fromKnown = 0;
+            var list = Bodies.Values.Where(b => b.SubType != null).ToList();
+            if (known == null) return Bodies.Values.ToList();
+            var have = new HashSet<int>(list.Select(b => b.BodyId));
+            foreach (var l in known.Bodies)
+            {
+                if (l.IsBarycentre || string.IsNullOrEmpty(l.SubType) || have.Contains(l.BodyId)) continue;
+                Bodies.TryGetValue(l.BodyId, out var mine);
+                mine = mine ?? ByName(l.Name);
+                list.Add(ExploredBody.FromLayout(l, mine));
+                have.Add(l.BodyId);
+                fromKnown++;
+            }
+
+            // signal-only journal entries Spansh did not know about
+            list.AddRange(Bodies.Values.Where(b => b.SubType == null && !have.Contains(b.BodyId)));
+            return list;
+        }
     }
 
     public class StatusInfo

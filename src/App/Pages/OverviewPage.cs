@@ -1146,7 +1146,8 @@ namespace EDToolbox
             lock (lj.Sync)
             {
                 sys = lj.System;
-                bodies = sys.Bodies.Values.ToList();
+                // honk-revealed bodies in known systems have no Scan events: fill them from Spansh when loaded
+                bodies = sys == null ? new List<ExploredBody>() : sys.WithKnown(sys.ScannedCount < sys.Bodies.Count || sys.ScannedCount < sys.DiscoveredCount ? SystemInfoCard.Cached(sys.Name) : null, out _);
             }
 
             if (string.IsNullOrEmpty(sys?.Name))
@@ -1173,7 +1174,7 @@ namespace EDToolbox
                 chips.Children.Add(b);
             }
 
-            Add(AccentChip($"≈ {ShortCr(sys.TotalPayout)}"));
+            Add(AccentChip($"≈ {ShortCr(bodies.Sum(b => b.EstimatedPayout))}"));
             var bio = bodies.Sum(b => b.Count("Biological"));
             var geo = bodies.Sum(b => b.Count("Geological"));
             if (bio > 0) Add(Good($"{bio} biological"));
