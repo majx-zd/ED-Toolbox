@@ -346,6 +346,26 @@ namespace EDEngineer.Outfitting.Engine
             return result;
         }
 
+        /// <summary>One page of player-colonised systems between two distances from a point (for loading the whole galaxy shell by shell).</summary>
+        public static async Task<(List<NearSystem> systems, int total)> ColonisedShellPageAsync(double[] centre, double min, double max, int page, int size, CancellationToken token)
+        {
+            var body = new JObject
+            {
+                ["filters"] = new JObject
+                {
+                    ["distance"] = new JObject { ["min"] = Math.Round(min, 2), ["max"] = Math.Round(max, 2) },
+                    ["is_colonised"] = new JObject { ["value"] = true }
+                },
+                ["sort"] = new JArray(new JObject { ["distance"] = new JObject { ["direction"] = "asc" } }),
+                ["size"] = size,
+                ["page"] = page,
+                ["reference_coords"] = new JObject { ["x"] = centre[0], ["y"] = centre[1], ["z"] = centre[2] }
+            };
+            var json = await Post("/systems/search", body, token).ConfigureAwait(false);
+            var rows = json["results"] as JArray;
+            return (rows == null ? new List<NearSystem>() : ParseSystems(rows), (int?)json["count"] ?? 0);
+        }
+
         /// <summary>Systems in a Thargoid war state around a point (Spansh "thargoid_war_state" filter).</summary>
         public static async Task<List<NearSystem>> SearchThargoidSystemsAsync(double[] coords, double radius, int maxSystems, CancellationToken token)
         {

@@ -32,7 +32,6 @@ namespace EDToolbox
         };
 
         private static readonly string[] Layers = { "Friend", "Bookmark", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Colony", "Power", "Titan", "Thargoid" };
-        private readonly Dictionary<long, NearSystem> coloniesLoaded = new Dictionary<long, NearSystem>();
         private readonly TextBlock colonyStatus = Kit.Dim("", 11.5);
         private Tap colonyTap;
         private TextBlock colonyLabel;
@@ -92,6 +91,11 @@ namespace EDToolbox
             Add(Btn("◉ System map ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Soft, "3D map of the system you are in, in its own window: stars, planets, moons, stations and settlements"));
             Add(Btn("👥 Friends", ShowFriends, BtnKind.Soft, "Friends' ships on the map: add friends (EDSM) and share positions live with your group"));
             Add(Btn("⌂ 15 ly range", RangeForSelection, BtnKind.Soft, "Every system within 15 ly of the selected system (or where you are), with colonised / claimable status, to plan colonisation"));
+            nearLabel = T("◎ Only 15 ly around me", 12.5, Look.Text, FontWeight.Medium, false);
+            nearTap = new Tap { Child = nearLabel, CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 6), Normal = Look.Surface, ActiveBrush = Look.ActivePill, Active = false };
+            ToolTip.SetTip(nearTap, "Hide everything further than 15 ly from you and list every system in your colonisation range. Follows you as you jump.");
+            nearTap.Click += () => SetNearOnly(!nearOnly);
+            Add(nearTap);
             map.Hidden.Add("Power");
             map.Hidden.Add("Thargoid");
             map.Hidden.Add("Colony");
@@ -135,7 +139,7 @@ namespace EDToolbox
                     if ((l == "Thargoid" || l == "Titan") && tap.Active) ShowThargoidLegend();
                     if (l == "Colony" && tap.Active)
                     {
-                        if (coloniesLoaded.Count == 0) LoadColonies();
+                        LoadColonies();
                         ShowColonyLegend();
                     }
                 };
@@ -183,6 +187,8 @@ namespace EDToolbox
             var sideScroll = Scroll(side);
             sideScroll.Padding = new Thickness(0, 0, 12, 0);
             Content = Toolbar(bar, Cols("*,370", 18, left, Card(sideScroll, 18)));
+            Live(OnAtlasChanged, f => ColonyAtlas.Instance.Changed += f);
+            Live(FollowMe, f => LiveJournal.Instance.Changed += f);
             Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f, f => SystemBookmarks.Instance.Changed += f);
         }
 
@@ -278,6 +284,7 @@ namespace EDToolbox
             map.Markers = markers;
             map.Me = Me();
             map.RangeCentre = rangeOrigin.pos;
+            if (nearOnly && map.Me != null) map.RangeCentre = map.Me;
             map.JumpRange = CommanderTracker.Instance.JumpRange;
             map.InvalidateVisual();
             subtitle = $"{visited.Count:N0} visited systems on the map" + (map.Me != null ? $"   ·   you're {Math.Sqrt(Sq(map.Me[0] - GalaxyMap.SagA[0]) + Sq(map.Me[2] - GalaxyMap.SagA[2])):N0} ly from Sagittarius A*" : "") +
@@ -419,16 +426,30 @@ namespace EDToolbox
             }
         }
 
-        private IEnumerable<GalaxyMarker> ColonyMarkers()
+        private List<GalaxyMarker> colonyCache = new List<GalaxyMarker>();
+        private int colonyCacheVersion = -1;
+        private int colonyCacheClaims = -1;
+
+        /// <summary>Every player colony in the galaxy (from the colony atlas), built once per atlas load.</summary>
+        private List<GalaxyMarker> ColonyMarkers()
         {
-            foreach (var s in coloniesLoaded.Values.Where(s => s.Coords != null))
+            var atlas = ColonyAtlas.Instance;
+            var all = atlas.All();
+            if (colonyCacheVersion == atlas.Version && colonyCacheClaims == (myClaims?.Count ?? 0)) return colonyCache;
+            var list = new List<GalaxyMarker>(all.Count);
+            foreach (var s in all)
             {
-                var st = ColonisationRange.StatusOf(s);
-                yield return new GalaxyMarker { Name = s.Name, X = s.Coords[0], Y = s.Coords[1], Z = s.Coords[2], Kind = "Colony", Address = s.Id64,
-                    Brush = st == ColonyStatus.Building ? Look.Warn : GalaxyMap.ColonyBrush, Order = st == ColonyStatus.Colonised ? 1 : 0,
-                    Detail = $"{ColonisationRange.Name(st)}" + (s.Population > 0 ? $" · pop {s.Population:N0}" : "") + (s.IsBeingColonised && st == ColonyStatus.Colonised ? " · building more" : "") +
-                             (!string.IsNullOrEmpty(s.Faction) ? " · " + s.Faction : "") + (IsMine(s.Name) ? " · yours" : "") };
+                var claimed = s.Population <= 0;
+                list.Add(new GalaxyMarker { Name = s.Name, X = s.X, Y = s.Y, Z = s.Z, Kind = "Colony", Address = s.Id64,
+                    Brush = claimed ? Look.Warn : GalaxyMap.ColonyBrush, Order = claimed ? 0 : 1,
+                    Detail = (claimed ? "Claimed, building" : "Colonised") + (s.Population > 0 ? $" · pop {s.Population:N0}" : "") + (s.Building && !claimed ? " · building more" : "") +
+                             (!string.IsNullOrEmpty(s.Faction) ? " · " + s.Faction : "") + (IsMine(s.Name) ? " · yours" : "") });
             }
+
+            colonyCache = list;
+            colonyCacheVersion = atlas.Version;
+            colonyCacheClaims = myClaims?.Count ?? 0;
+            return list;
         }
 
         private void EnableColonyLayer()
@@ -439,73 +460,66 @@ namespace EDToolbox
             map.InvalidateVisual();
         }
 
-        private async void LoadColonies()
+        private void LoadColonies(bool force = false)
         {
             LoadMyClaims();
-            colonyCts?.Cancel();
-            colonyCts = new CancellationTokenSource();
-            var token = colonyCts.Token;
-            var (x, z, r) = map.View;
-            var me = Me();
-            var radius = Math.Min(Math.Max(r, 50), 400);
-            colonyStatus.Text = $"Asking Spansh for colonised systems within {radius:N0} ly of the map centre…";
-            ShowColonyLegend();
-            try
-            {
-                var list = await Spansh.SearchColonisedSystemsAsync(new[] { x, me != null ? me[1] : 0, z }, radius, 2000, token);
-                if (token.IsCancellationRequested) return;
-                foreach (var s in list) coloniesLoaded[s.Id64] = s;
-                colonyStatus.Text = list.Count == 0
-                    ? $"Spansh knows no player colonies within {radius:N0} ly of {x:N0}, {z:N0}."
-                    : $"{list.Count:N0} colonised systems loaded around {x:N0}, {z:N0} (Spansh)" + (list.Count >= 2000 ? ", the 2,000 nearest. Zoom in or move the map and load again for more." : ". Move the map and load again for more.");
-            }
-            catch (Exception)
-            {
-                if (token.IsCancellationRequested) return;
-                colonyStatus.Text = "Couldn't reach Spansh right now. Try again in a moment.";
-            }
+            _ = ColonyAtlas.Instance.RefreshAsync(force);
+            colonyStatus.Text = ColonyAtlas.Instance.Status;
+        }
 
+        private void OnAtlasChanged()
+        {
+            colonyStatus.Text = ColonyAtlas.Instance.Status;
             Refresh();
-            ShowColonyLegend();
+            if (side.Children.Contains(colonyStatus) && !ColonyAtlas.Instance.Loading) ShowColonyLegend();
         }
 
         private void ShowColonyLegend()
         {
             side.Children.Clear();
-            side.Children.Add(CardHeader("Colonised systems", "Systems players have colonised"));
-            var all = ColonyMarkers().ToList();
-            foreach (var (st, filled) in new[] { (ColonyStatus.Colonised, true), (ColonyStatus.Building, false) })
+            side.Children.Add(CardHeader("Colonised systems", "Every system players have colonised"));
+            var all = ColonyAtlas.Instance.All();
+            foreach (var (claimed, filled) in new[] { (false, true), (true, false) })
             {
-                var b = st == ColonyStatus.Building ? (IBrush)Look.Warn : GalaxyMap.ColonyBrush;
+                var st = claimed ? ColonyStatus.Building : ColonyStatus.Colonised;
+                var b = claimed ? (IBrush)Look.Warn : GalaxyMap.ColonyBrush;
                 var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = filled ? b : Look.Bg, BorderBrush = b, BorderThickness = new Thickness(filled ? 0 : 2), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
                 var text = new DockPanel();
                 DockPanel.SetDock(dot, Avalonia.Controls.Dock.Left);
                 text.Children.Add(dot);
                 text.Children.Add(V(0, T(ColonisationRange.Name(st), 13, Look.Text, FontWeight.Medium, false), Kit.Dim(ColonisationRange.Meaning(st), 11)));
-                var count = all.Count(m => m.Detail.StartsWith(ColonisationRange.Name(st)));
+                var count = all.Count(s => (s.Population <= 0) == claimed);
                 var row = Dock(Kit.Dim(count.ToString("N0"), 12), text);
                 row.Margin = new Thickness(8, 3);
                 side.Children.Add(row);
             }
 
-            var load = Btn("Load colonies here", () =>
+            colonyStatus.Text = ColonyAtlas.Instance.Status;
+            if (!string.IsNullOrEmpty(colonyStatus.Text)) side.Children.Add(colonyStatus);
+            var reload = Btn(ColonyAtlas.Instance.Loading ? "Loading…" : "Reload all colonies", () =>
             {
                 EnableColonyLayer();
-                LoadColonies();
-            }, BtnKind.Primary, "Ask Spansh for player-colonised systems around the map centre");
-            load.HorizontalAlignment = HorizontalAlignment.Stretch;
-            side.Children.Add(load);
-            if (!string.IsNullOrEmpty(colonyStatus.Text)) side.Children.Add(colonyStatus);
-            var mine = all.Where(m => IsMine(m.Name)).ToList();
+                LoadColonies(true);
+                ShowColonyLegend();
+            }, BtnKind.Soft, "Fetch every player colony from Spansh again (done by itself once a day)");
+            reload.IsEnabled = !ColonyAtlas.Instance.Loading;
+            reload.HorizontalAlignment = HorizontalAlignment.Stretch;
+            side.Children.Add(reload);
+            var near = Btn(nearOnly ? "Show the whole galaxy again" : "◎ Only what's within 15 ly of me", () => SetNearOnly(!nearOnly), BtnKind.Primary,
+                "Hide everything further than 15 ly from you, and list every system in your colonisation range");
+            near.HorizontalAlignment = HorizontalAlignment.Stretch;
+            side.Children.Add(near);
+
             if (myClaims != null && myClaims.Count > 0)
             {
+                var markers = ColonyMarkers();
                 side.Children.Add(Sep());
                 side.Children.Add(H("Your claims", 14));
                 foreach (var name in myClaims.OrderBy(n => n))
                 {
-                    var mk = all.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
+                    var mk = markers.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
                     var row = new Tap { Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(12), Normal = Look.Surface2,
-                        Child = V(0, T(name, 13, Look.Text, FontWeight.Medium, false), Kit.Dim(mk?.Detail ?? "not in the loaded area", 11)) };
+                        Child = V(0, T(name, 13, Look.Text, FontWeight.Medium, false), Kit.Dim(mk?.Detail ?? "not in Spansh's colony list yet", 11)) };
                     row.Click += () =>
                     {
                         if (mk == null) return;
@@ -518,7 +532,56 @@ namespace EDToolbox
                 }
             }
 
-            side.Children.Add(Kit.Dim("Click a colony, then \"Systems within 15 ly\" to see what's still free to claim around it. Data comes from Spansh (players' journals via EDDN), so a claim made in the last few minutes may not show yet.", 11.5));
+            side.Children.Add(Kit.Dim("Zoom out to see how far players have spread; zoom in for names. Click a colony, then \"Systems within 15 ly\" to see what's still free to claim around it. Data comes from Spansh (players' journals via EDDN) and is kept for a day, so a very recent claim may not show yet.", 11.5));
+        }
+
+        // ------------------------------------------------------------------ only within 15 ly of me
+
+        private bool nearOnly;
+        private Tap nearTap;
+        private TextBlock nearLabel;
+
+        private void SetNearOnly(bool on)
+        {
+            nearOnly = on;
+            if (nearTap != null)
+            {
+                nearTap.Active = on;
+                nearLabel.Foreground = on ? Look.OnActivePill : Look.Text;
+            }
+
+            map.NearOnly = on ? ColonisationRange.ClaimRange : 0;
+            if (on)
+            {
+                var pos = Me();
+                var here = LiveJournal.Instance.System;
+                var name = !string.IsNullOrEmpty(here?.Name) ? here.Name : CommanderTracker.Instance.System;
+                if (pos == null || string.IsNullOrEmpty(name))
+                {
+                    side.Children.Clear();
+                    side.Children.Add(CardHeader("Within 15 ly of you", "Your colonisation range"));
+                    side.Children.Add(Kit.Dim("ED Toolbox doesn't know where you are yet: jump once (or start the game) and this fills in.", 12.5));
+                    map.InvalidateVisual();
+                    return;
+                }
+
+                ShowColonyRange(name, here?.Address ?? 0, pos);
+            }
+            else
+            {
+                Refresh();
+                if (rangeSystems != null) ShowRangeList();
+            }
+        }
+
+        /// <summary>With "only near me" on, follow your jumps: a new system means a new 15 ly list.</summary>
+        private void FollowMe()
+        {
+            if (!nearOnly || rangeState == "loading") return;
+            var here = LiveJournal.Instance.System;
+            var pos = Me();
+            if (pos == null || string.IsNullOrEmpty(here?.Name) || string.Equals(here.Name, rangeOrigin.name, StringComparison.OrdinalIgnoreCase)) return;
+            ShowColonyRange(here.Name, here.Address, pos);
         }
 
         private void RangeForSelection()
