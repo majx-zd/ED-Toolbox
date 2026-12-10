@@ -1428,8 +1428,17 @@ namespace EDToolbox
                     // offline
                 }
 
+                lock (loading) loaded.Add(name);
                 Dispatcher.UIThread.Post(() => Updated?.Invoke());
             });
+        }
+
+        private static readonly HashSet<string> loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A Spansh lookup for this system has finished (found or not).</summary>
+        private static bool LayoutTried(string name)
+        {
+            lock (loading) return loaded.Contains(name);
         }
 
         private const int BountyKillSeconds = 90;
@@ -1783,30 +1792,40 @@ namespace EDToolbox
 
             if (string.IsNullOrEmpty(sys.Name)) return;
             var rec = db.Get(sys.Address, sys.Name);
-            var scanned = sys.Bodies.Values.Count(b => b.SubType != null);
+            List<ExploredBody> bodies;
+            SystemLayout lay;
+            int scanned, found = 0, fromKnown;
+            SystemLayout known;
+            lock (lj.Sync)
+            {
+                scanned = sys.ScannedCount;
+                if (sys.BodyCount.HasValue && sys.BodyCount > 0) found = sys.DiscoveredCount;
+                // In already-known systems the honk reveals every body but the game writes no Scan events for
+                // them, so the journal alone prices the system at 0 cr: fill the gaps from Spansh.
+                var gaps = scanned < Math.Max(found, sys.Bodies.Count);
+                known = gaps ? SystemInfoCard.Cached(sys.Name) : null;
+                if (gaps && known == null && sys.Address != 0) LoadLayout(sys.Name, sys.Address);
+                bodies = sys.WithKnown(known, out fromKnown);
+                lay = fromKnown > 0 ? known : sys.ToLayout();
+            }
+
             var parts = new List<string>();
             if (sys.BodyCount.HasValue && sys.BodyCount > 0)
             {
-                var found = sys.DiscoveredCount;
-                parts.Add($"FSS {found * 100 / sys.BodyCount.Value}%" + (found >= sys.BodyCount ? " ✓" : "") + (scanned < found ? $" ({scanned} scanned)" : ""));
+                var note = scanned >= found ? "" : fromKnown > 0 ? $" ({scanned} scanned, rest from Spansh)" : known == null && sys.Address != 0 && !LayoutTried(sys.Name) ? $" ({scanned} scanned, loading Spansh…)" : $" ({scanned} scanned)";
+                parts.Add($"FSS {found * 100 / sys.BodyCount.Value}%" + (found >= sys.BodyCount ? " ✓" : "") + note);
             }
-            var first = sys.Bodies.Values.Count(b => b.FirstDiscovery);
+            var first = bodies.Count(b => b.FirstDiscovery);
             if (first > 0) parts.Add($"★ {first} first");
-            var bio = sys.Bodies.Values.Sum(b => b.Count("Biological"));
-            if (bio > 0) parts.Add($"bio {sys.Bodies.Values.Sum(b => b.BioDone)}/{bio}");
-            var worth = sys.Bodies.Values.Count(b => b.Valuable && !b.MappedByMe);
+            var bio = bodies.Sum(b => b.Count("Biological"));
+            if (bio > 0) parts.Add($"bio {bodies.Sum(b => b.BioDone)}/{bio}");
+            var worth = bodies.Count(b => b.Valuable && !b.MappedByMe);
             if (worth > 0) parts.Add($"{worth} to map");
-            List<ExploredBody> bodies;
-            SystemLayout lay;
-            lock (lj.Sync)
-            {
-                bodies = sys.Bodies.Values.ToList();
-                lay = sys.ToLayout();
-            }
+            var payout = bodies.Sum(b => b.EstimatedPayout);
 
             var potential = bodies.Where(b => !b.IsStar && b.Valuable).Sum(b => b.PotentialPayout) + bodies.Where(b => b.IsStar || !b.Valuable).Sum(b => b.EstimatedPayout)
                             + bodies.Sum(b => b.BioPayout(lay).max);
-            parts.Add("≈" + ShortCr(sys.TotalPayout) + (potential > sys.TotalPayout * 1.05 ? $" → up to {ShortCr(potential)}" : ""));
+            parts.Add("≈" + ShortCr(payout) + (potential > payout * 1.05 ? $" → up to {ShortCr(potential)}" : ""));
             if (On("explore.summary"))
             {
                 p.Children.Add(Line($"Here: {sys.Name}" + (rec != null && rec.Visits > 1 ? $"  (visit {rec.Visits})" : ""), 13, Dim, true));
