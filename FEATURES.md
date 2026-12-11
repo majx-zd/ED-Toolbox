@@ -39,6 +39,10 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
   - Word search
   - Hover for stock vs engineered values (by grade and experimental)
   - Live changes to power, DPS, shields, jump range and more
+- **My ships:**
+  - All your ships with location and how many modules are engineered
+  - Click a ship: every module per slot with blueprint, grade, engineer, experimental effect and stat changes
+  - "Engineered only" filter; open the build in the planner
 - **Stored modules:**
   - Where every module is stored (copyable location) and transfer info
   - Engineering and experimental effects
