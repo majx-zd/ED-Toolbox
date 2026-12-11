@@ -157,33 +157,54 @@ namespace EDEngineer.Outfitting.Engine
                 }
 
                 usedInternal.Add(slot.Id);
-                var mount = new Mount { Module = module, Roll = 1 };
-                if (!string.IsNullOrEmpty(sm.BlueprintName))
-                {
-                    var bpKey = Normalize(sm.BlueprintName);
-                    var bp = Engineering.BlueprintsFor(data, module).FirstOrDefault(b => Normalize(b.Key) == bpKey || Normalize(b.Name) == bpKey);
-                    if (bp != null)
-                    {
-                        mount.Blueprint = bp.Key;
-                        mount.Grade = Math.Max(1, Math.Min(bp.MaxGrade, sm.Grade ?? bp.MaxGrade));
-                    }
-                    else
-                    {
-                        notes.Add($"Blueprint '{sm.BlueprintName}' on {module.DisplayName} not recognised.");
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(sm.ExperimentalEffect))
-                {
-                    var exp = Normalize(sm.ExperimentalEffect);
-                    var sp = Engineering.SpecialsFor(data, module).FirstOrDefault(s => Normalize(s.Name) == exp || Normalize(s.Key) == exp);
-                    if (sp != null) mount.Special = sp.Key;
-                }
-
+                var mount = MountFor(data, module, sm.BlueprintName, sm.Grade, 1, sm.ExperimentalEffect, notes);
                 build.Mounts[slot.Id] = mount;
             }
 
             return build;
+        }
+
+        /// <summary>
+        /// A fitted module with the journal's engineering: blueprint (by key, by name, or by the part after the module
+        /// prefix, e.g. journal "Weapon_Overcharged" = multi-cannon "MC_Overcharged"), grade, roll (0..1) and experimental.
+        /// </summary>
+        public static Mount MountFor(OutfittingData data, ModuleDef module, string blueprintName, int? grade, double roll, string experimental, List<string> notes = null)
+        {
+            var mount = new Mount { Module = module, Roll = Math.Max(0, Math.Min(1, roll)) };
+            if (!string.IsNullOrEmpty(blueprintName))
+            {
+                var bpKey = Normalize(blueprintName);
+                var all = Engineering.BlueprintsFor(data, module).ToList();
+                var bp = all.FirstOrDefault(b => Normalize(b.Key) == bpKey || Normalize(b.Name) == bpKey);
+                if (bp == null)
+                {
+                    var tail = Normalize(Tail(blueprintName));
+                    bp = all.FirstOrDefault(b => Normalize(Tail(b.Key)) == tail) ?? all.FirstOrDefault(b => Normalize(b.Name) == tail);
+                }
+
+                if (bp != null)
+                {
+                    mount.Blueprint = bp.Key;
+                    mount.Grade = Math.Max(1, Math.Min(bp.MaxGrade, grade ?? bp.MaxGrade));
+                }
+                else notes?.Add($"Blueprint '{blueprintName}' on {module.DisplayName} not recognised.");
+            }
+
+            if (!string.IsNullOrEmpty(experimental))
+            {
+                var exp = Normalize(experimental);
+                var sp = Engineering.SpecialsFor(data, module).FirstOrDefault(x => Normalize(x.Name) == exp || Normalize(x.Key) == exp);
+                if (sp != null) mount.Special = sp.Key;
+            }
+
+            return mount;
+        }
+
+        /// <summary>"Weapon_Overcharged" / " Weapon  Overcharged" → "Overcharged".</summary>
+        private static string Tail(string s)
+        {
+            var parts = (s ?? "").Split(new[] { '_', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 0 ? "" : parts[parts.Length - 1];
         }
 
         private static int Number(string s)

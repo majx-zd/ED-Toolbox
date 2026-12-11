@@ -157,7 +157,9 @@ namespace EDEngineer.Outfitting.Engine
         public static double? SpecialModifier(OutfittingData data, Mount mount, string attr)
         {
             if (mount?.Special == null || !data.Specials.TryGetValue(mount.Special, out var sp)) return null;
-            return sp.Actions.TryGetValue(attr, out var v) ? v : (double?)null;
+            if (!sp.Actions.TryGetValue(attr, out var v)) return null;
+            // experimentals list resistance changes in percent ("explres": 8 = +8 %), blueprints as fractions
+            return attr.EndsWith("res") ? v / 100 : v;
         }
 
         public static double Value(OutfittingData data, Mount mount, string attr)
