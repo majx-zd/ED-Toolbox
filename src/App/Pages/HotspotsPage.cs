@@ -48,6 +48,8 @@ namespace EDToolbox
         // surface filters
         private readonly Segmented minSites = new Segmented(new[] { ("1", "1+"), ("5", "5+"), ("10", "10+"), ("20", "20+") }, "1", 12);
         private readonly ComboBox material = Combo(new[] { AnyMat }.Concat(Spansh.RawMaterials), AnyMat);
+        private readonly ComboBox rhinoMineral = Combo(new[] { Any }.Concat(SurfaceMinerals.Minerals), Any);
+        private readonly TextBlock rhinoHint = Kit.Dim("", 11.5);
         private readonly TextBox minShare = Input("min %", "", 80);
         private readonly Dictionary<string, CheckBox> bodyTypes = new Dictionary<string, CheckBox>();
         private readonly TextBox maxGravity = Input("any", "", 80);
@@ -75,7 +77,7 @@ namespace EDToolbox
                 results.Children.Clear();
                 sell.Children.Clear();
                 sellCard.IsVisible = false;
-                status.Text = k == "rings" ? "Pick a mineral and search." : "Bodies with surface mining sites. Pick a raw material if you want one, and search.";
+                status.Text = k == "rings" ? "Pick a mineral and search." : "Bodies with Rhino mining sites. Pick a mineral if you want one, and search.";
             };
 
             sellCard = Card(V(10, CardHeader("Where to sell", "Best prices near the reference system (Spansh markets)"), sell), 16);
@@ -140,13 +142,31 @@ namespace EDToolbox
         {
             var matRow = Cols("*,Auto", 8, material, minShare);
             ToolTip.SetTip(minShare, "Minimum share of the material in the body's crust, in %");
+            rhinoMineral.SelectionChanged += (s, e) => UpdateRhinoHint();
+            UpdateRhinoHint();
             return V(14,
-                Kit.Dim("Landable bodies with surface mining sites (\"Planetary Mining Location\" signals). Spansh doesn't record what each site holds, so filter by the body's raw materials and type.", 11.5),
+                Kit.Dim("Landable bodies with Rhino mining sites (\"Planetary Mining Location\"), from Spansh plus your own scans. The game only shows what a site holds in orbital cruise and doesn't log it, so the minerals here are the odds for that kind of ground.", 11.5),
+                V(6, Label("Mineral (Rhino)"), rhinoMineral, rhinoHint),
                 V(6, Label("Mining sites on the body"), minSites),
-                V(6, Label("Rich in raw material"), matRow),
                 V(6, Label("Body type"), Checks(new[] { "Rocky body", "Icy body", "Rocky ice", "Metal rich", "High metal content" }, bodyTypes), Kit.Dim("None ticked = any", 11.5)),
+                V(6, Label("Rich in raw material (SRV materials)"), matRow),
                 V(6, Label("Max gravity (g)"), maxGravity),
                 V(6, Label("Max distance from arrival (ls)"), surfaceLs));
+        }
+
+        private void UpdateRhinoHint()
+        {
+            var m = rhinoMineral.SelectedItem as string;
+            if (m == null || !SurfaceMinerals.Table.TryGetValue(m, out var grounds))
+            {
+                rhinoHint.Text = "";
+                rhinoHint.IsVisible = false;
+                return;
+            }
+
+            rhinoHint.Text = "Best ground: " + string.Join(" · ", grounds.OrderByDescending(g => g.Value).Select(g => $"{g.Key} {g.Value:0}%"));
+            ToolTip.SetTip(rhinoHint, SurfaceMinerals.Source);
+            rhinoHint.IsVisible = true;
         }
 
         private static double? Num(TextBox box)
@@ -298,15 +318,40 @@ namespace EDToolbox
                 MaxGravity = Num(maxGravity),
                 MaxLs = Num(surfaceLs)
             };
+            var rm = rhinoMineral.SelectedItem as string;
+            if (rm != null && rm != Any) q.Mineral = rm;
             q.BodyTypes.AddRange(bodyTypes.Where(k => k.Value.IsChecked == true).Select(k => k.Key));
-            var hits = await Task.Run(() => Spansh.SearchSurfaceMiningAsync(q, progress, my.Token));
-            if (my.IsCancellationRequested) return;
 
-            subtitle = "Surface mining" + (q.Material != null ? " · " + q.Material : "") + " near " + from;
+            // your own scans: Spansh only has a body's mining sites once someone's EDDN upload reached it
+            var lj = LiveJournal.Instance;
+            List<SurfaceMiningBody> mine;
+            lock (lj.Sync)
+            {
+                var refCoords = string.Equals(lj.System?.Name, from, StringComparison.OrdinalIgnoreCase) ? lj.System.StarPos : lj.Explored(0, from)?.StarPos ?? Edsm.CachedCoordinates(from);
+                mine = Spansh.FromJournal(lj.AllExplored(), from, refCoords, q);
+            }
+
+            List<SurfaceMiningBody> spansh;
+            string error = null;
+            try
+            {
+                spansh = await Task.Run(() => Spansh.SearchSurfaceMiningAsync(q, progress, my.Token));
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && mine.Count > 0)
+            {
+                spansh = new List<SurfaceMiningBody>();
+                error = ex.GetBaseException().Message;
+            }
+
+            if (my.IsCancellationRequested) return;
+            var hits = Spansh.Merge(spansh, mine, q.Max);
+            var own = hits.Count(h => h.FromJournal);
+
+            subtitle = "Surface mining" + (q.Mineral != null ? " · " + q.Mineral : "") + (q.Material != null ? " · " + q.Material : "") + " near " + from;
             NotifyHeader();
             status.Text = hits.Count == 0
-                ? $"No landable body with mining sites within {r:0} ly matches. Try a bigger radius or a lower material share."
-                : $"{hits.Count} bodies · nearest first · within {r:0} ly of {from} · Spansh";
+                ? $"No landable body with mining sites within {r:0} ly matches. Try a bigger radius or fewer filters."
+                : $"{hits.Count} bodies · nearest first · within {r:0} ly of {from} · Spansh" + (own > 0 ? $" + {own} from your scans" : "") + (error != null ? " (Spansh failed: " + error + ")" : "");
             foreach (var b in hits) results.Children.Add(SurfaceRow(b, q));
         }
 
@@ -315,6 +360,8 @@ namespace EDToolbox
             var title = Hz(8, T(b.Body ?? "?", 14, Look.Text, FontWeight.SemiBold, false), Chip(b.SubType ?? "?", Look.Surface, Look.Dim, 10.5), AccentChip($"{b.Sites} mining site{(b.Sites == 1 ? "" : "s")}"));
             if (b.Geological > 0) title.Children.Add(Chip($"{b.Geological} geo", Look.Surface, Look.Dim, 10.5));
             if (b.Biological > 0) title.Children.Add(Chip($"{b.Biological} bio", Look.GoodSoft, Look.Good, 10.5));
+            if (!string.IsNullOrEmpty(b.Volcanism) && b.Grounds.Any(g => g.StartsWith("Volcanic"))) title.Children.Add(Chip(b.Volcanism, Look.WarnSoft, Look.Warn, 10.5));
+            if (b.FromJournal) title.Children.Add(Info("your scan"));
             foreach (var c in title.Children) ((Control)c).VerticalAlignment = VerticalAlignment.Center;
 
             var bits = new List<string> { $"{b.Distance:N1} ly" };
@@ -322,6 +369,26 @@ namespace EDToolbox
             if (b.Gravity.HasValue) bits.Add($"{b.Gravity.Value:0.00} g");
             if (b.Temperature.HasValue) bits.Add($"{b.Temperature.Value:N0} K");
             if (!string.IsNullOrEmpty(b.Atmosphere) && !b.Atmosphere.StartsWith("No atmosphere", StringComparison.OrdinalIgnoreCase)) bits.Add(b.Atmosphere);
+
+            var likely = new WrapPanel();
+            var odds = b.LikelyMinerals;
+            if (q.Mineral != null) odds = odds.OrderByDescending(k => string.Equals(k.Key, q.Mineral, StringComparison.OrdinalIgnoreCase)).ThenByDescending(k => k.Value).ToList();
+            if (odds.Count > 0)
+            {
+                var lbl = T("Likely at its sites", 11, Look.Dim, FontWeight.SemiBold, false);
+                lbl.Margin = new Thickness(0, 6, 8, 0);
+                lbl.VerticalAlignment = VerticalAlignment.Center;
+                ToolTip.SetTip(lbl, SurfaceMinerals.Source);
+                likely.Children.Add(lbl);
+                foreach (var kv in odds.Take(7))
+                {
+                    var text = $"{kv.Key} {kv.Value:0}%";
+                    var chip = string.Equals(kv.Key, q.Mineral, StringComparison.OrdinalIgnoreCase) ? AccentChip(text) : kv.Value >= 25 ? Chip(text, Look.GoodSoft, Look.Good, 11) : Chip(text, Look.Surface, Look.Text, 11);
+                    chip.Margin = new Thickness(0, 4, 6, 0);
+                    ToolTip.SetTip(chip, SurfaceMinerals.Source);
+                    likely.Children.Add(chip);
+                }
+            }
 
             var chips = new WrapPanel();
             var mats = b.Materials.Take(8).ToList();
@@ -339,7 +406,15 @@ namespace EDToolbox
                 chips.Children.Add(chip);
             }
 
-            return Inset(V(3, title, BlueprintCard.SystemLink(b.System ?? "", string.Join(" · ", bits)), chips), 12);
+            if (chips.Children.Count > 0)
+            {
+                var lbl = T("Raw materials", 11, Look.Dim, FontWeight.SemiBold, false);
+                lbl.Margin = new Thickness(0, 6, 8, 0);
+                lbl.VerticalAlignment = VerticalAlignment.Center;
+                chips.Children.Insert(0, lbl);
+            }
+
+            return Inset(V(3, title, BlueprintCard.SystemLink(b.System ?? "", string.Join(" · ", bits)), likely, chips), 12);
         }
     }
 }

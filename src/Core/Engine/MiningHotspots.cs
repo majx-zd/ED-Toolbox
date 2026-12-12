@@ -44,6 +44,9 @@ namespace EDEngineer.Outfitting.Engine
         public double? Gravity { get; set; }
         public double? Temperature { get; set; }
         public string Atmosphere { get; set; }
+        public string Volcanism { get; set; }
+        /// <summary>From your own journal scans (Spansh doesn't have this body's mining sites yet).</summary>
+        public bool FromJournal { get; set; }
         public int Sites { get; set; }
         public int Geological { get; set; }
         public int Biological { get; set; }
@@ -53,6 +56,99 @@ namespace EDEngineer.Outfitting.Engine
         public List<KeyValuePair<string, double>> Materials { get; set; } = new List<KeyValuePair<string, double>>();
 
         public double Share(string material) => Materials.FirstOrDefault(m => string.Equals(m.Key, material, StringComparison.OrdinalIgnoreCase)).Value;
+
+        /// <summary>Surface ground types this body offers (its type, plus volcanic ground when it has rocky / metallic / silicate volcanism).</summary>
+        public List<string> Grounds => SurfaceMinerals.Grounds(SubType, Volcanism);
+
+        /// <summary>What Rhino mining sites on this kind of body tend to hold (community odds), best first.</summary>
+        public List<KeyValuePair<string, double>> LikelyMinerals => SurfaceMinerals.Likely(SubType, Volcanism);
+    }
+
+    /// <summary>
+    /// Which minerals Rhino surface mining sites hold, by the ground they sit on. The journal and Spansh only record how
+    /// many "Planetary Mining Location" signals a body has, not what each holds (the game shows that only in orbital cruise),
+    /// so this uses community odds: CMDR Grumlop's survey, compiled on the ED Field Manual "Surface Mining Prospecting"
+    /// page (September 2026, CC BY-SA 4.0). % = share of sampled sites on that ground that had the mineral.
+    /// </summary>
+    public static class SurfaceMinerals
+    {
+        public const string Icy = "Icy", RockyIce = "Rocky ice", Rocky = "Rocky", MetalRich = "Metal rich", Hmc = "High metal content", Magma = "Volcanic (magma)", Silicate = "Volcanic (silicate)";
+        public const string Source = "Community odds from CMDR Grumlop's survey (ED Field Manual, Surface Mining Prospecting): the share of sampled mining sites on that ground that had the mineral. Not official rates; the game shows a site's real minerals when you select it in orbital cruise.";
+
+        public static readonly Dictionary<string, Dictionary<string, double>> Table = new Dictionary<string, Dictionary<string, double>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Diamond"] = G((MetalRich, 29.8), (Magma, 8.8), (Hmc, 3.8), (Rocky, 1.4), (Silicate, 1.4)),
+            ["Ruby"] = G((Magma, 12.3), (MetalRich, 6.1), (Hmc, 3.8), (Silicate, 3.4), (Rocky, 1.4)),
+            ["Sapphire"] = G((Magma, 17.5), (MetalRich, 7.9), (Silicate, 6.8), (Hmc, 6.2), (Rocky, 1.4)),
+            ["Iridium"] = G((MetalRich, 29.8), (Hmc, 16.2)),
+            ["Osmium"] = G((Hmc, 39.4), (MetalRich, 33.3)),
+            ["Platinum"] = G((MetalRich, 46.5), (Hmc, 34.4)),
+            ["Rhodplumsite"] = G((MetalRich, 10.5), (Hmc, 3.8)),
+            ["Alexandrite"] = G((Magma, 35.1), (Silicate, 7.5), (Rocky, 2.8)),
+            ["Bastnasite"] = G((Magma, 42.1), (Rocky, 9.1), (Silicate, 8.2)),
+            ["Grandidierite"] = G((Rocky, 11.9), (Silicate, 11.6), (Magma, 7.0)),
+            ["Helium"] = G((Silicate, 51.0), (Rocky, 10.5), (MetalRich, 5.3), (Magma, 5.3), (Hmc, 5.0)),
+            ["Jadeite"] = G((Silicate, 56.5), (Rocky, 21.7), (Magma, 10.5)),
+            ["Low Temperature Diamonds"] = G((Icy, 26.6), (RockyIce, 7.1), (Rocky, 4.2), (Silicate, 4.1), (Magma, 3.5)),
+            ["Magnesite"] = G((Rocky, 43.4), (Silicate, 30.6), (Magma, 21.1)),
+            ["Monazite"] = G((Magma, 45.6), (Silicate, 8.2), (Rocky, 2.1)),
+            ["Olivine"] = G((Magma, 56.1), (RockyIce, 14.3), (Silicate, 12.2), (Rocky, 6.3)),
+            ["Periclase Dunite"] = G((Rocky, 11.9), (Silicate, 4.1), (Magma, 1.8)),
+            ["Quartz Pyroxenite"] = G((Magma, 17.5), (Silicate, 4.1)),
+            ["Serendibite"] = G((Magma, 31.6), (Silicate, 5.4), (Rocky, 2.8)),
+            ["Thortveitite"] = G((Silicate, 10.2), (Rocky, 9.8), (Magma, 5.3)),
+            ["Deuterium"] = G((Icy, 54.0), (RockyIce, 35.7), (Rocky, 6.3), (Silicate, 2.0)),
+            ["Helium-3"] = G((Icy, 16.9))
+        };
+
+        public static IEnumerable<string> Minerals => Table.Keys.OrderBy(k => k);
+
+        private static Dictionary<string, double> G(params (string ground, double pct)[] g) => g.ToDictionary(x => x.ground, x => x.pct, StringComparer.OrdinalIgnoreCase);
+
+        private static string Norm(string s) => (s ?? "").Replace('-', ' ').ToLowerInvariant();
+
+        public static List<string> Grounds(string subType, string volcanism)
+        {
+            var list = new List<string>();
+            var t = Norm(subType);
+            if (t.Contains("rocky ice")) list.Add(RockyIce);
+            else if (t.Contains("icy")) list.Add(Icy);
+            else if (t.Contains("metal rich")) list.Add(MetalRich);
+            else if (t.Contains("high metal")) list.Add(Hmc);
+            else if (t.Contains("rocky")) list.Add(Rocky);
+            var v = Norm(volcanism);
+            if (v.Contains("silicate")) list.Add(Silicate);
+            if (v.Contains("magma") && (v.Contains("rocky") || v.Contains("metallic") || v.Contains("silicate"))) list.Add(Magma);
+            return list;
+        }
+
+        public static List<KeyValuePair<string, double>> Likely(string subType, string volcanism)
+        {
+            var grounds = Grounds(subType, volcanism);
+            return Table.Select(kv => new KeyValuePair<string, double>(kv.Key, grounds.Select(g => kv.Value.TryGetValue(g, out var p) ? p : 0).DefaultIfEmpty(0).Max()))
+                .Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).ToList();
+        }
+
+        public static double Odds(string mineral, string subType, string volcanism) => Likely(subType, volcanism).FirstOrDefault(k => string.Equals(k.Key, mineral, StringComparison.OrdinalIgnoreCase)).Value;
+
+        /// <summary>Spansh body sub types that can carry a mineral's ground (volcanic grounds sit on rocky / metallic bodies).</summary>
+        public static List<string> SpanshSubTypes(string mineral)
+        {
+            var result = new List<string>();
+            if (!Table.TryGetValue(mineral, out var grounds)) return result;
+            void Add(string s) { if (!result.Contains(s)) result.Add(s); }
+            foreach (var g in grounds.Keys)
+            {
+                if (g == Icy) Add("Icy body");
+                else if (g == RockyIce) Add("Rocky Ice world");
+                else if (g == Rocky) Add("Rocky body");
+                else if (g == MetalRich) Add("Metal-rich body");
+                else if (g == Hmc) Add("High metal content world");
+                else { Add("Rocky body"); Add("High metal content world"); Add("Metal-rich body"); }
+            }
+
+            return result;
+        }
     }
 
     public class HotspotQuery
@@ -79,6 +175,8 @@ namespace EDEngineer.Outfitting.Engine
         /// <summary>Raw material the body should be rich in (null = any) and its minimum share in %.</summary>
         public string Material { get; set; }
         public double MinShare { get; set; }
+        /// <summary>Rhino mineral the sites should be likely to hold (null = any), from <see cref="SurfaceMinerals"/>.</summary>
+        public string Mineral { get; set; }
         public double? MaxGravity { get; set; }
         public double? MaxLs { get; set; }
         /// <summary>Body sub types to keep, matched by "contains" (empty = all).</summary>
@@ -221,6 +319,12 @@ namespace EDEngineer.Outfitting.Engine
                 extra["materials"] = new JArray(new JObject { ["name"] = q.Material, ["comparison"] = "<=>", ["value"] = new JArray(0, 100) });
             }
 
+            if (!string.IsNullOrEmpty(q.Mineral))
+            {
+                var subs = SurfaceMinerals.SpanshSubTypes(q.Mineral);
+                if (subs.Count > 0) extra["subtype"] = new JObject { ["value"] = new JArray(subs.ToArray()) };
+            }
+
             if (q.MaxGravity.HasValue) extra["gravity"] = new JObject { ["comparison"] = "<=>", ["value"] = new JArray(0, q.MaxGravity.Value) };
             if (q.MaxLs.HasValue) extra["distance_to_arrival"] = new JObject { ["comparison"] = "<=>", ["value"] = new JArray(0, Math.Round(q.MaxLs.Value)) };
 
@@ -242,9 +346,7 @@ namespace EDEngineer.Outfitting.Engine
                 {
                     var b = ParseSurfaceBody(row);
                     if (b != null && byShare) lowest = Math.Min(lowest, b.Share(q.Material));
-                    if (b == null || b.Sites < Math.Max(1, q.MinSites)) continue;
-                    if (q.BodyTypes.Count > 0 && !q.BodyTypes.Any(t => (b.SubType ?? "").IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                    if (!string.IsNullOrEmpty(q.Material) && b.Share(q.Material) < q.MinShare) continue;
+                    if (!Keep(b, q)) continue;
                     result.Add(b);
                 }
 
@@ -252,6 +354,75 @@ namespace EDEngineer.Outfitting.Engine
             }
 
             return result.OrderBy(b => b.Distance).ThenBy(b => b.DistanceLs ?? 0).Take(q.Max).ToList();
+        }
+
+        public static bool Keep(SurfaceMiningBody b, SurfaceQuery q)
+        {
+            if (b == null || b.Sites < Math.Max(1, q.MinSites)) return false;
+            if (q.BodyTypes.Count > 0 && !q.BodyTypes.Any(t => (b.SubType ?? "").Replace('-', ' ').IndexOf(t.Replace('-', ' '), StringComparison.OrdinalIgnoreCase) >= 0)) return false;
+            if (!string.IsNullOrEmpty(q.Material) && b.Share(q.Material) < q.MinShare) return false;
+            if (!string.IsNullOrEmpty(q.Mineral) && SurfaceMinerals.Odds(q.Mineral, b.SubType, b.Volcanism) <= 0) return false;
+            if (q.MaxGravity.HasValue && b.Gravity > q.MaxGravity) return false;
+            if (q.MaxLs.HasValue && b.DistanceLs > q.MaxLs) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Bodies with mining sites from your own journal scans (FSSBodySignals / SAASignalsFound), for systems Spansh
+        /// doesn't have the signals for yet. Distance is from the reference coordinates; systems without a position are skipped
+        /// unless they are the reference system itself.
+        /// </summary>
+        public static List<SurfaceMiningBody> FromJournal(IEnumerable<ExploredSystem> systems, string reference, double[] referenceCoords, SurfaceQuery q)
+        {
+            var list = new List<SurfaceMiningBody>();
+            foreach (var sys in systems)
+            {
+                if (sys == null) continue;
+                double distance;
+                if (string.Equals(sys.Name, reference, StringComparison.OrdinalIgnoreCase)) distance = 0;
+                else if (referenceCoords != null && sys.StarPos != null && sys.StarPos.Length == 3)
+                {
+                    distance = Math.Sqrt(Enumerable.Range(0, 3).Sum(i => (sys.StarPos[i] - referenceCoords[i]) * (sys.StarPos[i] - referenceCoords[i])));
+                }
+                else continue;
+                if (distance > q.Radius) continue;
+                foreach (var body in sys.Bodies.Values)
+                {
+                    var sites = body.Signals.Where(kv => IsSurfaceSignal(kv.Key)).Sum(kv => kv.Value);
+                    if (sites <= 0) continue;
+                    var b = new SurfaceMiningBody
+                    {
+                        System = sys.Name,
+                        SystemId64 = sys.Address,
+                        Body = body.Name,
+                        SubType = body.SubType,
+                        Distance = distance,
+                        DistanceLs = body.DistanceLs,
+                        Gravity = body.Gravity,
+                        Temperature = body.Temperature,
+                        Atmosphere = body.Atmosphere,
+                        Volcanism = body.Volcanism,
+                        Sites = sites,
+                        Geological = body.Count("Geological"),
+                        Biological = body.Count("Biological"),
+                        FromJournal = true,
+                        Materials = body.Materials.Select(m => new KeyValuePair<string, double>(m.Key, m.Value)).OrderByDescending(m => m.Value).ToList()
+                    };
+                    if (Keep(b, q)) list.Add(b);
+                }
+            }
+
+            return list;
+        }
+
+        /// <summary>"Planetary Mining Location" (Spansh, English journal) or the raw $PlanetaryMiningLocation_Name; key.</summary>
+        public static bool IsSurfaceSignal(string name) => name != null && name.Replace(" ", "").IndexOf("PlanetaryMiningLocation", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>Spansh results plus your own scans, one entry per body (Spansh first), nearest first.</summary>
+        public static List<SurfaceMiningBody> Merge(List<SurfaceMiningBody> spansh, List<SurfaceMiningBody> journal, int max)
+        {
+            var names = new HashSet<string>(spansh.Select(b => b.Body ?? ""), StringComparer.OrdinalIgnoreCase);
+            return spansh.Concat(journal.Where(b => !names.Contains(b.Body ?? ""))).OrderBy(b => b.Distance).ThenBy(b => b.DistanceLs ?? 0).Take(max).ToList();
         }
 
         public static SurfaceMiningBody ParseSurfaceBody(JObject row)
@@ -269,6 +440,7 @@ namespace EDEngineer.Outfitting.Engine
                 Gravity = Num(row["gravity"]),
                 Temperature = Num(row["surface_temperature"]),
                 Atmosphere = Str(row["atmosphere"]),
+                Volcanism = Str(row["volcanism_type"]),
                 Reserve = Str(row["reserve_level"]),
                 Updated = (DateTime?)(row["signals_updated_at"] ?? row["updated_at"]),
                 Sites = sites,
