@@ -88,6 +88,7 @@ namespace EDToolbox
             Add(Btn("Find", () => Find(search.Text), BtnKind.Dark));
             Add(Btn("◎ Me", CenterOnMe, BtnKind.Soft, "Centre on your position"));
             Add(Btn("Whole galaxy", map.FitGalaxy, BtnKind.Soft));
+            Add(Btn("◈ 3D galaxy map ⧉", () => Galaxy3DWindow.Show(this), BtnKind.Soft, "The galaxy in 3D in its own window: the same layers as this map (Powerplay, colonies, places, Guardian, Titans, bookmarks, friends…) at their real heights, with their own filters"));
             Add(Btn("◉ System map ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Soft, "3D map of the system you are in, in its own window: stars, planets, moons, stations and settlements"));
             Add(Btn("👥 Friends", ShowFriends, BtnKind.Soft, "Friends' ships on the map: add friends (EDSM) and share positions live with your group"));
             Add(Btn("⌂ 15 ly range", RangeForSelection, BtnKind.Soft, "Every system within 15 ly of the selected system (or where you are), with colonised / claimable status, to plan colonisation"));
@@ -196,7 +197,61 @@ namespace EDToolbox
             Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f, f => SystemBookmarks.Instance.Changed += f);
         }
 
-        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Bookmark" ? "🔖 Bookmarks" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Colony" ? "⌂ Colonised" : layer == "Bubble" ? "◯ Bubble edge" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+        internal static string[] LayerKeys => Layers;
+
+        internal static string LayerTip(string layer) =>
+            layer == "Colony" ? "Systems colonised by players (Spansh). Turning it on loads them galaxy-wide (cached for a day)" :
+            layer == "Bubble" ? $"Outline of the human bubble ({GalaxyMap.BubbleRadius:0} ly around Sol) and whether you are inside or outside it" :
+            layer == "Power" ? "Powerplay territory: systems from your journals plus what Spansh returns (press \"Load around view\" for more)" :
+            layer == "Thargoid" ? "Systems in a Thargoid war state (Spansh + your journals)" :
+            layer == "Titan" ? "The Thargoid Titans and where they were destroyed" :
+            layer == "Visited" ? "Every system in your journals" :
+            layer == "Friend" ? "Friends' ships (Galaxy page → Friends)" :
+            layer == "Bookmark" ? "Systems and bodies you bookmarked" :
+            layer == "Place" ? "Engineers and other places of interest" :
+            layer == "Guardian" ? "Guardian ruins and structures" :
+            layer == "Landmark" ? "Sol, Sagittarius A*, Colonia, Beagle Point and other landmarks" :
+            layer == "Found" ? "Results of searches on the Galaxy page" : "Your plotted route";
+
+        // ------------------------------------------------------------------ for the 3D galaxy window
+
+        /// <summary>Raised after the markers are rebuilt.</summary>
+        public event Action MarkersChanged;
+        internal IEnumerable<string> MapHidden => map.Hidden.ToList();
+        internal List<GalaxyMarker> MapMarkers => map.Markers;
+        internal double[] MapMe => map.Me;
+        internal double MapJumpRange => map.JumpRange;
+        internal double[] MapRangeCentre => map.RangeCentre;
+        internal List<string> PowerFilterItems => powerFilter.Items.Cast<object>().Select(o => o.ToString()).ToList();
+        internal int PowerFilterIndex
+        {
+            get => powerFilter.SelectedIndex;
+            set => powerFilter.SelectedIndex = value;
+        }
+
+        /// <summary>Loads a layer's Spansh data if it isn't there yet (or again, around another point, when forced).</summary>
+        internal void EnsureLayerData(string layer, double x, double z, double radius, bool force = false)
+        {
+            if (layer == "Power" && (force || powerLoaded.Count == 0)) LoadPowers((x, z, radius));
+            if (layer == "Thargoid" && (force || thargoidLoaded.Count == 0)) LoadThargoid((x, z, radius));
+            if (layer == "Colony") LoadColonies();
+        }
+
+        internal string LayerStatus() => string.Join("\n\n", new[] { powerStatus.Text, colonyStatus.Text, thargoidStatus.Text }.Where(t => !string.IsNullOrWhiteSpace(t)));
+
+        /// <summary>Selects a marker from the 3D window on this map and shows its details.</summary>
+        internal void SelectOnMap(GalaxyMarker m)
+        {
+            var mk = map.Markers.FirstOrDefault(x => x.Kind == m.Kind && x.Name == m.Name) ?? m;
+            if (map.Hidden.Contains(mk.Kind)) map.Hidden.Remove(mk.Kind);
+            map.Selected = mk;
+            map.Clicked = null;
+            map.CenterOn(mk.X, mk.Z, Math.Max(0.6, 0));
+            ShowMarker(mk);
+            (VisualRoot as Window)?.Activate();
+        }
+
+        internal static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Bookmark" ? "🔖 Bookmarks" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Colony" ? "⌂ Colonised" : layer == "Bubble" ? "◯ Bubble edge" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
 
         public void ShowSearch(string text)
         {
@@ -295,6 +350,7 @@ namespace EDToolbox
                        (!map.Hidden.Contains("Bubble") && GalaxyMap.BubbleEdgeDistance(map.Me) is double edge ? (edge <= 0 ? $"   ·   inside the bubble, {-edge:N0} ly to the edge" : $"   ·   {edge:N0} ly outside the bubble") : "") +
                        (VisitedDb.Instance.Ready ? "" : "   ·   indexing your journals…");
             NotifyHeader();
+            MarkersChanged?.Invoke();
         }
 
         private string PowerFilterName()
@@ -340,12 +396,12 @@ namespace EDToolbox
             LoadPowers();
         }
 
-        private async void LoadPowers()
+        private async void LoadPowers((double x, double z, double r)? around = null)
         {
             powerCts?.Cancel();
             powerCts = new CancellationTokenSource();
             var token = powerCts.Token;
-            var (x, z, r) = map.View;
+            var (x, z, r) = around ?? map.View;
             var me = Me();
             var radius = Math.Min(Math.Max(r, 50), 500);
             var filter = PowerFilterName();
@@ -810,12 +866,12 @@ namespace EDToolbox
             map.InvalidateVisual();
         }
 
-        private async void LoadThargoid()
+        private async void LoadThargoid((double x, double z, double r)? around = null)
         {
             thargoidCts?.Cancel();
             thargoidCts = new CancellationTokenSource();
             var token = thargoidCts.Token;
-            var (x, z, r) = map.View;
+            var (x, z, r) = around ?? map.View;
             var me = Me();
             var radius = Math.Min(Math.Max(r, 100), 1000);
             thargoidStatus.Text = $"Asking Spansh for war systems within {radius:N0} ly of the map centre…";
