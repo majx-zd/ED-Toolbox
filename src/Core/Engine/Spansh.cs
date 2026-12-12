@@ -213,7 +213,7 @@ namespace EDEngineer.Outfitting.Engine
     ///  - POST api/bodies/search  : bodies with signals (biological / geological / human / thargoid / guardian, genuses)
     ///  - GET  api/dump/{id64}    : everything about one system (ring hotspots, settlements, full services)
     /// </summary>
-    public static class Spansh
+    public static partial class Spansh
     {
         public const string Api = "https://spansh.co.uk/api";
         private static readonly HttpClient http;
