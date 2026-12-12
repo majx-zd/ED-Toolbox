@@ -85,6 +85,12 @@ namespace EDToolbox
             Add(Gap());
             Add(Toggle("Stalks", true, "Lines from each marker to the galactic plane, so you can read heights", v => map.Stalks = v));
             Add(Toggle("Grid", true, "Grid on the plane at the height you're looking at", v => map.ShowGrid = v));
+            Add(Toggle("📏 Measure", false, "Ruler: click a marker to start (it snaps to it), then click a second one, or drag from one to the other. Shows the 3D distance in ly. Esc clears.", v =>
+            {
+                map.Measure.On = v;
+                if (!v) map.Measure.Clear();
+                map.Focus();
+            }));
             Add(Toggle("Stars", true, "The stylised Milky Way star cloud (a picture, not real star data)", v => map.ShowGalaxy = v));
             Add(Gap());
             var powers = new ComboBox { MinWidth = 180, ItemsSource = page.PowerFilterItems, SelectedIndex = page.PowerFilterIndex };
@@ -95,7 +101,7 @@ namespace EDToolbox
 
             map.MarkerClicked += ShowMarker;
             var mapCard = new Border { CornerRadius = new CornerRadius(20), ClipToBounds = true, Child = map, BoxShadow = Look.CardShadow, Background = Brushes.Black };
-            var help = Kit.Dim("Left drag = move · right drag (or Shift + drag) = rotate · scroll = zoom at the pointer · double-click a marker to fly to it · arrow keys rotate, +/- zoom, Home = whole galaxy. The star cloud is a stylised picture; markers sit at their real X / Y / Z.", 11);
+            var help = Kit.Dim("Left drag = move · right drag (or Shift + drag) = rotate · scroll = zoom at the pointer · double-click a marker to fly to it · 📏 Measure: click two markers for the 3D distance · arrow keys rotate, +/- zoom, Home = whole galaxy. The star cloud is a stylised picture; markers sit at their real X / Y / Z.", 11);
             help.Margin = new Thickness(0, 8, 0, 0);
             var left = new DockPanel();
             DockPanel.SetDock(help, Avalonia.Controls.Dock.Bottom);
