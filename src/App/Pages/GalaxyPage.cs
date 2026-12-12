@@ -31,7 +31,7 @@ namespace EDToolbox
             ("Alpha Centauri", 3.03125, -0.09375, 3.15625, "Hutton Orbital")
         };
 
-        private static readonly string[] Layers = { "Friend", "Bookmark", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Colony", "Power", "Titan", "Thargoid" };
+        private static readonly string[] Layers = { "Friend", "Bookmark", "Visited", "Route", "Place", "Guardian", "Landmark", "Found", "Bubble", "Colony", "Power", "Titan", "Thargoid" };
         private readonly TextBlock colonyStatus = Kit.Dim("", 11.5);
         private Tap colonyTap;
         private TextBlock colonyLabel;
@@ -99,9 +99,10 @@ namespace EDToolbox
             map.Hidden.Add("Power");
             map.Hidden.Add("Thargoid");
             map.Hidden.Add("Colony");
+            map.Hidden.Add("Bubble");
             foreach (var layer in Layers)
             {
-                var on = layer != "Power" && layer != "Thargoid" && layer != "Colony";
+                var on = layer != "Power" && layer != "Thargoid" && layer != "Colony" && layer != "Bubble";
                 var label = T(LayerName(layer), 12.5, on ? Look.OnActivePill : Look.Text, FontWeight.Medium, false);
                 var tap = new Tap { Child = label, CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 6), Normal = Look.Surface, ActiveBrush = Look.ActivePill, Active = on };
                 if (layer == "Power")
@@ -116,6 +117,8 @@ namespace EDToolbox
                     colonyLabel = label;
                     ToolTip.SetTip(tap, "Systems colonised by players (Spansh). Turn on to load them around the map centre");
                 }
+
+                if (layer == "Bubble") ToolTip.SetTip(tap, $"Outline of the human bubble ({GalaxyMap.BubbleRadius:0} ly around Sol) and whether you are inside or outside it");
 
                 if (layer == "Thargoid")
                 {
@@ -137,6 +140,7 @@ namespace EDToolbox
                     }
 
                     if ((l == "Thargoid" || l == "Titan") && tap.Active) ShowThargoidLegend();
+                    if (l == "Bubble") Refresh();
                     if (l == "Colony" && tap.Active)
                     {
                         LoadColonies();
@@ -192,7 +196,7 @@ namespace EDToolbox
             Live(Refresh, f => LiveJournal.Instance.Changed += f, f => VisitedDb.Instance.Changed += f, f => CommanderTracker.Instance.Changed += f, f => Friends.Instance.Changed += f, f => SystemBookmarks.Instance.Changed += f);
         }
 
-        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Bookmark" ? "🔖 Bookmarks" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Colony" ? "⌂ Colonised" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
+        private static string LayerName(string layer) => layer == "Friend" ? "Friends" : layer == "Bookmark" ? "🔖 Bookmarks" : layer == "Titan" ? "Titans" : layer == "Thargoid" ? "Thargoid war" : layer == "Power" ? "Powerplay" : layer == "Colony" ? "⌂ Colonised" : layer == "Bubble" ? "◯ Bubble edge" : layer == "Place" ? "Places" : layer == "Landmark" ? "Landmarks" : layer == "Found" ? "Search results" : layer == "Visited" ? "Visited" : layer == "Guardian" ? "Guardian" : "Route";
 
         public void ShowSearch(string text)
         {
@@ -288,6 +292,7 @@ namespace EDToolbox
             map.JumpRange = CommanderTracker.Instance.JumpRange;
             map.InvalidateVisual();
             subtitle = $"{visited.Count:N0} visited systems on the map" + (map.Me != null ? $"   ·   you're {Math.Sqrt(Sq(map.Me[0] - GalaxyMap.SagA[0]) + Sq(map.Me[2] - GalaxyMap.SagA[2])):N0} ly from Sagittarius A*" : "") +
+                       (!map.Hidden.Contains("Bubble") && GalaxyMap.BubbleEdgeDistance(map.Me) is double edge ? (edge <= 0 ? $"   ·   inside the bubble, {-edge:N0} ly to the edge" : $"   ·   {edge:N0} ly outside the bubble") : "") +
                        (VisitedDb.Instance.Ready ? "" : "   ·   indexing your journals…");
             NotifyHeader();
         }
