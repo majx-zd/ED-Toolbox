@@ -54,6 +54,11 @@ namespace EDToolbox
         /// <summary>The marker under the mouse changed (null = none), with its screen position.</summary>
         public event Action<GalaxyMarker, Point> HoverChanged;
 
+        /// <summary>The ruler: when on, clicks set its start and end instead of selecting.</summary>
+        public readonly MeasureTool Measure = new MeasureTool();
+        public event Action MeasureChanged;
+        private bool measureDrag;
+
         private double cx = SagA[0], cz = SagA[2] - 8000, scale = 0.008;
         private Point? dragFrom;
         private Point last;
@@ -121,11 +126,60 @@ namespace EDToolbox
 
         protected override void OnPointerPressed(PointerPressedEventArgs e)
         {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            var props = e.GetCurrentPoint(this).Properties;
+            if (Measure.On && props.IsRightButtonPressed)
+            {
+                Measure.Clear();
+                MeasureChanged?.Invoke();
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+
+            if (!props.IsLeftButtonPressed) return;
             dragFrom = last = e.GetPosition(this);
             dragged = false;
+            measureDrag = false;
             e.Pointer.Capture(this);
             Focus();
+            if (Measure.On && !Measure.Live)
+            {
+                // pressing on a system starts the ruler there; dragging to another system and letting go measures it
+                var hit = MeasureHit(dragFrom.Value);
+                if (hit != null)
+                {
+                    Measure.A = hit;
+                    Measure.B = null;
+                    measureDrag = true;
+                    MeasureChanged?.Invoke();
+                    InvalidateVisual();
+                }
+            }
+        }
+
+        /// <summary>The system (or you) under a screen point, for the ruler to snap to.</summary>
+        private GalaxyMarker MeasureHit(Point p)
+        {
+            var hit = HitTest(p);
+            if (Me != null)
+            {
+                var s = ToScreen(Me[0], Me[2]);
+                var d = (s.X - p.X) * (s.X - p.X) + (s.Y - p.Y) * (s.Y - p.Y);
+                if (d < 10 * 10 && (hit == null || d < Dist2(ToScreen(hit.X, hit.Z), p))) return MeasureTool.You(Me);
+            }
+
+            return hit;
+        }
+
+        private static double Dist2(Point a, Point b) => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
+
+        /// <summary>Where the ruler's loose end is: the system under the pointer, or a free point at the start's height.</summary>
+        private GalaxyMarker MeasureEndAt(Point p)
+        {
+            var hit = MeasureHit(p);
+            if (hit != null) return hit;
+            var (x, z) = ToWorld(p);
+            return MeasureTool.Point(x, Measure.A?.Y ?? Me?[1] ?? 0, z);
         }
 
         protected override void OnPointerMoved(PointerEventArgs e)
@@ -135,7 +189,7 @@ namespace EDToolbox
             {
                 var d = mouse - last;
                 if (Math.Abs(mouse.X - dragFrom.Value.X) + Math.Abs(mouse.Y - dragFrom.Value.Y) > 4) dragged = true;
-                if (dragged)
+                if (dragged && !measureDrag)
                 {
                     cx -= d.X / scale;
                     cz += d.Y / scale;
@@ -144,7 +198,7 @@ namespace EDToolbox
                 last = mouse;
             }
 
-            var h = dragFrom.HasValue && dragged ? null : HitTest(mouse);
+            var h = dragFrom.HasValue && dragged && !measureDrag ? null : HitTest(mouse);
             if (h != hover)
             {
                 hover = h;
@@ -156,10 +210,27 @@ namespace EDToolbox
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             var wasDrag = dragged;
+            var wasMeasureDrag = measureDrag;
+            var released = dragFrom.HasValue;
             dragFrom = null;
+            measureDrag = false;
             e.Pointer.Capture(null);
-            if (wasDrag) return;
             var p = e.GetPosition(this);
+            if (Measure.On)
+            {
+                if (wasMeasureDrag)
+                {
+                    // a drag from a system: lock in where it was let go; a plain click leaves the line following the pointer
+                    if (wasDrag) Measure.Click(MeasureEndAt(p));
+                }
+                else if (released && !wasDrag) Measure.Click(MeasureEndAt(p));
+
+                MeasureChanged?.Invoke();
+                InvalidateVisual();
+                return;
+            }
+
+            if (wasDrag) return;
             var hit = HitTest(p);
             if (hit != null)
             {
@@ -191,6 +262,10 @@ namespace EDToolbox
             const double step = 80;
             switch (e.Key)
             {
+                case Key.Escape when Measure.On:
+                    Measure.Clear();
+                    MeasureChanged?.Invoke();
+                    break;
                 case Key.Left: cx -= step / scale; break;
                 case Key.Right: cx += step / scale; break;
                 case Key.Up: cz += step / scale; break;
@@ -543,6 +618,7 @@ namespace EDToolbox
             }
 
             if (showBubble) DrawBubbleStatus(ctx);
+            DrawMeasure(ctx);
 
             // scale bar + cursor readout
             var bar = step;
@@ -558,6 +634,29 @@ namespace EDToolbox
                 var t = Charts.Text(text, 11, light);
                 ctx.DrawText(t, new Point(w - t.Width - 16, h - 28));
             }
+        }
+
+        /// <summary>The ruler: start, end (or the pointer while it is live), the distance on the line and a result card.</summary>
+        private void DrawMeasure(DrawingContext ctx)
+        {
+            if (!Measure.On) return;
+            GalaxyMarker live = null;
+            if (Measure.A != null)
+            {
+                var end = Measure.B ?? (mouse.X >= 0 && mouse.Y >= 0 ? live = MeasureEndAt(mouse) : null);
+                var a = ToScreen(Measure.A.X, Measure.A.Z);
+                if (end != null)
+                {
+                    var b = ToScreen(end.X, end.Z);
+                    MeasureTool.DrawLine(ctx, a, b, MeasureTool.Distance(Measure.A, end), Measure.B != null, !MeasureTool.IsPoint(end));
+                    if (MeasureTool.NeedsLabel(end)) Label(ctx, end.Name, new Point(b.X + 12, b.Y + 8), 12, MeasureTool.Brush, true);
+                }
+                else MeasureTool.End(ctx, a);
+
+                if (MeasureTool.NeedsLabel(Measure.A)) Label(ctx, Measure.A.Name, new Point(a.X + 12, a.Y + 8), 12, MeasureTool.Brush, true);
+            }
+
+            Measure.DrawCard(ctx, Bounds.Size, JumpRange, live);
         }
 
         /// <summary>

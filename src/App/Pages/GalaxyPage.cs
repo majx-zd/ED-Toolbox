@@ -88,6 +88,20 @@ namespace EDToolbox
             Add(Btn("Find", () => Find(search.Text), BtnKind.Dark));
             Add(Btn("◎ Me", CenterOnMe, BtnKind.Soft, "Centre on your position"));
             Add(Btn("Whole galaxy", map.FitGalaxy, BtnKind.Soft));
+            var measureLabel = T("📏 Measure", 12.5, Look.Text, FontWeight.Medium, false);
+            var measureTap = new Tap { Child = measureLabel, CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 6), Normal = Look.Surface, ActiveBrush = Look.ActivePill, Active = false };
+            ToolTip.SetTip(measureTap, "Ruler: click a system to start (it snaps to it), move to another system and click it, or drag from one to the other. Shows the 3D distance in ly. Esc or right-click clears.");
+            measureTap.Click += () =>
+            {
+                map.Measure.On = !map.Measure.On;
+                if (!map.Measure.On) map.Measure.Clear();
+                measureTap.Active = map.Measure.On;
+                measureLabel.Foreground = measureTap.Active ? Look.OnActivePill : Look.Text;
+                if (map.Measure.On) HideHover();
+                map.Focus();
+                map.InvalidateVisual();
+            };
+            Add(measureTap);
             Add(Btn("◈ 3D galaxy map ⧉", () => Galaxy3DWindow.Show(this), BtnKind.Soft, "The galaxy in 3D in its own window: the same layers as this map (Powerplay, colonies, places, Guardian, Titans, bookmarks, friends…) at their real heights, with their own filters"));
             Add(Btn("◉ System map ⧉", () => SystemMapWindow.OpenCurrent(), BtnKind.Soft, "3D map of the system you are in, in its own window: stars, planets, moons, stations and settlements"));
             Add(Btn("👥 Friends", ShowFriends, BtnKind.Soft, "Friends' ships on the map: add friends (EDSM) and share positions live with your group"));
@@ -182,7 +196,7 @@ namespace EDToolbox
             overlay.Children.Add(hoverCard);
             map.EmptyClicked += ShowPoint;
             var mapCard = new Border { CornerRadius = new CornerRadius(22), ClipToBounds = true, Child = new Panel { Children = { map, overlay } }, BoxShadow = Look.CardShadow }.Track();
-            var help = Kit.Dim("Scroll to zoom · drag to move · click a system to copy its name · click empty space to find systems there · arrow keys and +/- work too", 11.5);
+            var help = Kit.Dim("Scroll to zoom · drag to move · click a system to copy its name · click empty space to find systems there · 📏 Measure: click two systems for the distance (Find a system first if it isn't on the map) · arrow keys and +/- work too", 11.5);
             help.Margin = new Thickness(0, 8, 0, 0);
             var left = new DockPanel();
             DockPanel.SetDock(help, Avalonia.Controls.Dock.Bottom);
@@ -1257,7 +1271,7 @@ namespace EDToolbox
             hovered = m;
             hoverAt = at;
             hoverTimer.Stop();
-            if (m == null)
+            if (m == null || map.Measure.On)
             {
                 HideHover();
                 return;
