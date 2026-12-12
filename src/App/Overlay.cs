@@ -943,6 +943,7 @@ namespace EDToolbox
             new Block { Key = "target.bounties", Owner = TargetId, Name = "Bounty vouchers", Description = "unclaimed bounties, the last kill's bounty and the total with your Powerplay bonus (while a ship is targeted)", Draw = p => TargetBounties(p) },
             new Block { Key = "explore.next", Owner = ExploreId, Name = "Next jump", Description = "the system you'll jump to: new or visited, star", Draw = p => Explore(p) },
             new Block { Key = "explore.summary", Owner = ExploreId, Name = "This system", Description = "FSS %, first discoveries, bio, value now → up to", Draw = p => Explore(p) },
+            new Block { Key = "explore.carried", Owner = ExploreId, Name = "On you (unsold)", Description = "exobiology and scan data you carry and haven't sold yet, with first-discovery / first-footfall bonuses; resets when you sell or die", Draw = p => ExploreCarried(p) },
             new Block { Key = "explore.bodies", Owner = ExploreId, Name = "Bodies to scan", Description = "bodies worth mapping or sampling, green to do / red done", Draw = p => Explore(p) },
             new Block { Key = "srv.scan", Owner = SrvId, Name = "Active sample", Description = "species, samples, distance to the last samples", Draw = p => Srv(p) },
             new Block { Key = "srv.bio", Owner = SrvId, Name = "Exobiology here", Description = "species on this body and progress", Draw = p => Srv(p) },
@@ -972,7 +973,7 @@ namespace EDToolbox
         {
             [TargetId] = new[] { "target.info", "target.bounties" },
             [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
-            [ExploreId] = new[] { "explore.next", "explore.summary", "explore.bodies" },
+            [ExploreId] = new[] { "explore.next", "explore.summary", "explore.carried", "explore.bodies" },
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
             [MiningId] = new[] { "mining.last", "mining.cargo", "mining.refinery", "mining.session", "mining.refined" },
             [PickupsId] = new[] { "pickups.toast" },
@@ -1859,6 +1860,31 @@ namespace EDToolbox
 
             foreach (var r in rows.OrderBy(r => r.order).Take(8)) p.Children.Add(r.line);
             if (rows.Count > 8) p.Children.Add(Line($"+{rows.Count - 8} more", 11, Dim));
+        }
+
+        /// <summary>Unsold exobiology and cartographic data: what you'd lose if you died now.</summary>
+        public static void ExploreCarried(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            List<UnsoldOrganic> organics;
+            lock (lj.Sync) organics = lj.UnsoldOrganics.ToList();
+            var exo = organics.Sum(u => u.Payout);
+            var scans = lj.UnsoldExplorationValue;
+            var systems = lj.UnsoldSystemCount;
+            if (exo == 0 && scans == 0)
+            {
+                p.Children.Add(Line("On you: no unsold data", 12, Dim));
+                return;
+            }
+
+            p.Children.Add(Row("On you", ShortCr(exo + scans), Dim, Gold, 15));
+            if (organics.Count > 0)
+            {
+                var bonus = organics.Count(u => u.LikelyBonus);
+                p.Children.Add(Row($"🌿 Exobiology  {organics.Count} sample{(organics.Count == 1 ? "" : "s")}" + (bonus > 0 ? $"  ({bonus} with ×5 bonus)" : ""), ShortCr(exo), Ink, Good, 13));
+            }
+
+            if (scans > 0) p.Children.Add(Row($"◎ Scans  {systems} system{(systems == 1 ? "" : "s")}", ShortCr(scans), Ink, Good, 13));
         }
 
         public static void Mining(StackPanel p)

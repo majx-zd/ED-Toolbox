@@ -529,6 +529,9 @@ namespace EDEngineer.Outfitting.Engine
         public string Body { get; set; }
         public long Value { get; set; }
         public bool LikelyBonus { get; set; }
+
+        /// <summary>What Vista Genomics should pay: ×5 when nobody had set foot on the body before.</summary>
+        public long Payout => Value * (LikelyBonus ? 5 : 1);
     }
 
     public class LiveSettings
@@ -694,6 +697,15 @@ namespace EDEngineer.Outfitting.Engine
             get
             {
                 lock (Sync) return unsoldSystems.Select(a => systems.TryGetValue(a, out var s) ? s.TotalPayout : 0).Sum();
+            }
+        }
+
+        /// <summary>Unsold exobiology (analysed samples since the last sale or death), with the likely first-footfall bonus.</summary>
+        public long UnsoldOrganicValue
+        {
+            get
+            {
+                lock (Sync) return UnsoldOrganics.Sum(u => u.Payout);
             }
         }
 
@@ -1138,6 +1150,30 @@ namespace EDEngineer.Outfitting.Engine
             else Changed?.Invoke();
         }
 
+        /// <summary>Vista Genomics lets you sell samples one by one: drop only the species in this sale.</summary>
+        private void SellOrganics(JObject e)
+        {
+            var sold = (e["BioData"] as JArray)?.OfType<JObject>().ToList();
+            if (sold == null || sold.Count == 0)
+            {
+                UnsoldOrganics.Clear();
+                return;
+            }
+
+            var matched = 0;
+            foreach (var b in sold)
+            {
+                var names = new[] { Str(b["Species_Localised"]), Str(b["Species"]) }.Where(n => !string.IsNullOrEmpty(n)).ToList();
+                var hit = UnsoldOrganics.FirstOrDefault(u => u.Species != null && names.Any(n => string.Equals(n, u.Species, StringComparison.OrdinalIgnoreCase)));
+                if (hit == null) continue;
+                UnsoldOrganics.Remove(hit);
+                matched++;
+            }
+
+            // names we couldn't match (older journals, other languages): assume everything was sold, as before
+            if (matched == 0) UnsoldOrganics.Clear();
+        }
+
         private ExploredSystem SystemFor(long address, string name)
         {
             if (address != 0 && address == System.Address) return System;
@@ -1324,7 +1360,7 @@ namespace EDEngineer.Outfitting.Engine
                         break;
 
                     case "SellOrganicData":
-                        UnsoldOrganics.Clear();
+                        SellOrganics(e);
                         break;
                     case "Died":
                     case "Resurrect":
