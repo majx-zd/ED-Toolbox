@@ -42,6 +42,12 @@ namespace EDToolbox
         /// <summary>Colonisation range circle (centre x, y, z and radius in ly), drawn dashed; null = none.</summary>
         public double[] RangeCentre;
         public double RangeRadius = 15;
+        /// <summary>The human bubble: populated space is roughly a sphere of this radius (ly) around Sol.</summary>
+        public const double BubbleRadius = 200;
+        public static readonly SolidColorBrush BubbleBrush = new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24));
+
+        /// <summary>Distance from you to the bubble edge in ly: negative = inside (that far to go), positive = outside. Null if unknown.</summary>
+        public static double? BubbleEdgeDistance(double[] me) => me == null ? (double?)null : Math.Sqrt(me[0] * me[0] + me[1] * me[1] + me[2] * me[2]) - BubbleRadius;
         public (double x, double z)? Clicked;
         public event Action<GalaxyMarker> MarkerClicked;
         public event Action<double, double> EmptyClicked;
@@ -333,6 +339,8 @@ namespace EDToolbox
 
             var visible = Visible().ToList();
             labelRects.Clear();
+            var showBubble = !Hidden.Contains("Bubble");
+            if (showBubble) DrawBubble(ctx);
             if (Me != null)
             {
                 var mp = ToScreen(Me[0], Me[2]);
@@ -534,6 +542,8 @@ namespace EDToolbox
                 ctx.DrawEllipse(null, new Pen(Brushes.White, 1.5), p, 9, 9);
             }
 
+            if (showBubble) DrawBubbleStatus(ctx);
+
             // scale bar + cursor readout
             var bar = step;
             var barPx = bar * scale;
@@ -548,6 +558,40 @@ namespace EDToolbox
                 var t = Charts.Text(text, 11, light);
                 ctx.DrawText(t, new Point(w - t.Width - 16, h - 28));
             }
+        }
+
+        /// <summary>
+        /// The bubble edge: a sphere around Sol. Seen from above, its outline is a circle of <see cref="BubbleRadius"/>.
+        /// When you are well above or below the galactic plane, the edge at your height is smaller, so that slice gets a
+        /// thinner ring of its own.
+        /// </summary>
+        private void DrawBubble(DrawingContext ctx)
+        {
+            var r = BubbleRadius * scale;
+            if (r < 2) return;
+            var c = ToScreen(0, 0);
+            var col = BubbleBrush.Color;
+            ctx.DrawEllipse(new SolidColorBrush(Color.FromArgb(0x10, col.R, col.G, col.B)), new Pen(BubbleBrush, 1.6) { DashStyle = new DashStyle(new double[] { 6, 4 }, 0) }, c, r, r);
+            if (r > 30) Label(ctx, $"Bubble edge · {BubbleRadius:0} ly from Sol", new Point(c.X - 70, c.Y - r - 20), 11, BubbleBrush, true);
+            if (Me != null && Math.Abs(Me[1]) > 15 && Math.Abs(Me[1]) < BubbleRadius)
+            {
+                var slice = Math.Sqrt(BubbleRadius * BubbleRadius - Me[1] * Me[1]) * scale;
+                if (slice > 6)
+                {
+                    ctx.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb(0x90, col.R, col.G, col.B)), 1) { DashStyle = new DashStyle(new double[] { 2, 3 }, 0) }, c, slice, slice);
+                    if (slice > 40) TryLabel(ctx, $"edge at your height ({Me[1]:+0;-0} ly)", new Point(c.X - 60, c.Y + slice + 4), 10.5, BubbleBrush);
+                }
+            }
+        }
+
+        /// <summary>A small badge at the top left: inside or outside the bubble, and how far from its edge.</summary>
+        private void DrawBubbleStatus(DrawingContext ctx)
+        {
+            var d = BubbleEdgeDistance(Me);
+            if (d == null) return;
+            var inside = d.Value <= 0;
+            var text = inside ? $"◉ Inside the bubble · {-d.Value:N0} ly to the edge" : $"◌ Outside the bubble · {d.Value:N0} ly past the edge";
+            Label(ctx, text, new Point(16, 14), 12, inside ? BubbleBrush : (IBrush)Brushes.White, true);
         }
 
         public static readonly SolidColorBrush TitanBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xE0, 0x8A));
