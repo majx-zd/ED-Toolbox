@@ -41,7 +41,7 @@ ED Toolbox 2 is a full rewrite of my EDEngineer mod, built with Avalonia and .NE
   - **Target**, **Contacts**, **Exploration**, **Surface** and **Mining**.
   - You choose what each shows: themes, layouts, Match HUD colours.
   - They fade when you look at a cockpit panel.
-- **Mining**: a tracker, with its own overlay.
+- **Mining**: a tracker, with its own overlay, and a hotspot finder for rings and surface mining sites.
 
 See **[FEATURES.md](FEATURES.md)** for the full list and **[CHANGELOG.md](CHANGELOG.md)** for what's new.
 

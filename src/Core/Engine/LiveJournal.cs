@@ -649,6 +649,17 @@ namespace EDEngineer.Outfitting.Engine
                 return name == null ? null : systems.Values.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
             }
         }
+        /// <summary>Every system in your journal history plus the current one (a snapshot list).</summary>
+        public List<ExploredSystem> AllExplored()
+        {
+            lock (Sync)
+            {
+                var list = systems.Values.ToList();
+                if (System != null && !list.Contains(System)) list.Add(System);
+                return list;
+            }
+        }
+
         public StatusInfo Status { get; private set; } = new StatusInfo();
         public string CurrentBody { get; private set; }
         public int? CurrentBodyId { get; private set; }

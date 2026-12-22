@@ -108,6 +108,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 ## Market & mining
 - Market prices; buy and sell searches near you
 - Mining tracker and an in-game overlay that stays on top in borderless mode
+- **Hotspot finder** (Mining → Hotspot finder): ring hotspots by mineral (double hotspots in one ring, ring type, reserves, distance from arrival) and landable bodies with Rhino mining sites from Spansh plus your own scans, with the likely minerals per body (community odds by ground type) and filters for mineral, raw material share, body type and gravity, nearest first, with the best nearby sell price (Spansh)
 
 ## Powerplay
 - **Your standing:** power, rank, merits and next rank, with merits to go and the reward
