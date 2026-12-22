@@ -87,6 +87,9 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - Visited systems, your plotted route, places, Guardian sites, landmarks and search results
 - Click a system for info, points of interest, Powerplay and stations
 - **Powerplay layer:** who controls which systems, coloured per power, with a filter for one power or "my power"
+- **3D galaxy map:** the galaxy in its own window to turn, move and zoom, with its own layer filters
+- **Measure:** click two systems for the 3D distance in ly and about how many jumps it is (2D and 3D map)
+- **Bubble edge** layer: 200 ly around Sol, and how far inside or outside you are
 - Copy system names for the in-game galaxy map
 - Titans layer (the eight Thargoid Titans) and Thargoid war layer (war states from your journals and Spansh)
 - 3D system map in its own window: orrery with drawn planet and star textures, rings, stations, settlements, distances from the arrival star, filters and a location list
@@ -109,6 +112,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
 - Market prices; buy and sell searches near you
 - Mining tracker and an in-game overlay that stays on top in borderless mode
 - **Hotspot finder** (Mining → Hotspot finder): ring hotspots by mineral (double hotspots in one ring, ring type, reserves, distance from arrival) and landable bodies with Rhino mining sites from Spansh plus your own scans, with the likely minerals per body (community odds by ground type) and filters for mineral, raw material share, body type and gravity, nearest first, with the best nearby sell price (Spansh)
+- **Rhino deposit radar** on the Mining overlay: metres to a deposit you've mined or marked (Ctrl+Alt+M), and the way back to your ship
 
 ## Powerplay
 - **Your standing:** power, rank, merits and next rank, with merits to go and the reward
