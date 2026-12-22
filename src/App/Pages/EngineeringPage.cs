@@ -558,6 +558,7 @@ namespace EDToolbox
                 Hz(8, T(b.BlueprintName, 15, Look.Text, FontWeight.SemiBold, false), b.Grade.HasValue ? Chip("G" + b.Grade, Look.Surface2, GradeBrush(b.Grade), 11) : null),
                 T(string.Join(", ", b.Engineers.Where(e => !e.StartsWith("@"))), 11.5, Look.Faint, FontWeight.Normal, false));
             left.Width = 300;
+            left.Background = Brushes.Transparent; // hoverable between the lines too
 
             var ingredients = new WrapPanel();
             foreach (var i in b.Ingredients)
@@ -576,13 +577,15 @@ namespace EDToolbox
             status.VerticalAlignment = VerticalAlignment.Center;
 
             var count = inv.ShoppingCount(b);
-            var add = Btn(count > 0 ? $"Shopping list + ({count})" : "Shopping list +", () => inv.AddToShopping(b, 1), count > 0 ? BtnKind.Primary : BtnKind.Soft, "Add one of this blueprint to your shopping list");
+            var add = Btn(count > 0 ? $"Shopping list + ({count})" : "Shopping list +", () => inv.AddToShopping(b, 1), count > 0 ? BtnKind.Primary : BtnKind.Soft);
             add.VerticalAlignment = VerticalAlignment.Center;
 
             var effects = b.Effects.Count == 0 ? null : string.Join("\n", b.Effects.Select(e => $"{(e.IsGood ? "▲" : "▼")} {e.Property} {e.Effect}"));
             var grid = Cols("Auto,*,Auto,Auto", 18, left, ingredients, status, add);
             var card = new Border { Background = Look.Surface, CornerRadius = new CornerRadius(18), Padding = new Thickness(18, 14), Margin = new Thickness(0, 0, 0, 10), Child = grid };
-            BlueprintCard.Attach(card, () => BlueprintCard.Build(b));
+
+            // details open from the name only, below it, so they never cover the shopping list buttons
+            BlueprintCard.Attach(left, () => BlueprintCard.Build(b), PlacementMode.BottomEdgeAlignedLeft);
             return card;
         }
     }
@@ -593,6 +596,8 @@ namespace EDToolbox
     {
         private readonly StackPanel left = new StackPanel { Spacing = 10 };
         private readonly StackPanel right = new StackPanel { Spacing = 14 };
+        private readonly HashSet<string> expanded = new HashSet<string>();
+        private string selected;
         private string subtitle = "";
         public override string Title => "Shopping list";
         public override string Subtitle => subtitle;
@@ -600,7 +605,7 @@ namespace EDToolbox
 
         public ShoppingView()
         {
-            var grid = Cols("*,*", 18, Card(V(14, CardHeader("Blueprints", "Add more from the Blueprints tab"), left)), Card(V(14, CardHeader("What you still need", "Live from your inventory"), right)));
+            var grid = Cols("*,*", 18, Card(V(14, CardHeader("Blueprints", "Click one to see what it needs · add more from the Blueprints tab"), left)), Card(right));
             grid.VerticalAlignment = VerticalAlignment.Top;
             Content = Scroll(grid);
             Live(Refresh, f => Inventory.Instance.Changed += f);
@@ -619,29 +624,87 @@ namespace EDToolbox
             NotifyHeader();
             if (items.Count == 0)
             {
+                selected = null;
                 left.Children.Add(Empty("Your shopping list is empty. Use \"Shopping list +\" on any blueprint.", "☐"));
+                right.Children.Add(CardHeader("What you still need", "Live from your inventory"));
                 right.Children.Add(Empty("Nothing needed yet.", "✓"));
                 return;
             }
 
-            foreach (var (b, count) in items)
+            if (items.All(i => Inventory.Key(i.blueprint) != selected)) selected = null;
+            foreach (var (b, count) in items) left.Children.Add(BlueprintRow(b, count));
+
+            if (selected == null)
             {
-                var ready = b.CanCraftCount >= count;
-                var title = V(1, T($"{b.BlueprintName}{(b.Grade.HasValue ? "  G" + b.Grade : "")}", 14, Look.Text, FontWeight.SemiBold, false), Kit.Dim(b.Type, 11.5));
-                var actions = Hz(6, ready ? Good("ready") : null, Chip("×" + count, Look.AccentSoft, Look.AccentText, 12),
-                    Btn("Add", () => inv.AddToShopping(b, 1), BtnKind.Soft), Btn("Remove", () => inv.AddToShopping(b, -1), BtnKind.Ghost));
-                actions.VerticalAlignment = VerticalAlignment.Center;
-                left.Children.Add(Inset(Dock(actions, title), 12));
+                right.Children.Add(CardHeader("What you still need", "Whole list, live from your inventory · click a material for where to find it"));
+                if (needs.All(n => n.Missing == 0)) right.Children.Add(Inset(T("✓ You have everything for the whole list.", 14, Look.Good, FontWeight.SemiBold), 14));
+                foreach (var n in needs) right.Children.Add(MaterialRow(n, n.Need));
+                return;
             }
 
-            var missing = needs.Where(n => n.Missing > 0).ToList();
-            if (missing.Count == 0) right.Children.Add(Inset(T("✓ You have everything for the whole list.", 14, Look.Good, FontWeight.SemiBold), 14));
-            foreach (var n in needs)
+            var (picked, crafts) = items.First(i => Inventory.Key(i.blueprint) == selected);
+            var own = Inventory.Needs(new[] { (picked, crafts) });
+            var all = Btn("Whole list", () => Select(null), BtnKind.Ghost);
+            all.VerticalAlignment = VerticalAlignment.Center;
+            right.Children.Add(CardHeader("What you still need", $"{Name(picked)} ×{crafts} · click a material for where to find it", all));
+            var missing = own.Where(n => n.Missing > 0).ToList();
+            right.Children.Add(Inset(missing.Count == 0
+                ? T("✓ You have everything for this blueprint.", 14, Look.Good, FontWeight.SemiBold)
+                : T($"{missing.Count} of {own.Count} materials short", 14, Look.Warn, FontWeight.SemiBold), 14));
+            var totals = needs.ToDictionary(n => n.Entry, n => n.Need);
+            foreach (var n in own) right.Children.Add(MaterialRow(n, totals[n.Entry]));
+        }
+
+        private static string Name(Blueprint b) => b.BlueprintName + (b.Grade.HasValue ? "  G" + b.Grade : "");
+
+        private void Select(string key)
+        {
+            selected = key;
+            expanded.Clear();
+            Safe(Refresh);
+        }
+
+        private Control BlueprintRow(Blueprint b, int count)
+        {
+            var inv = Inventory.Instance;
+            var key = Inventory.Key(b);
+            var on = key == selected;
+            var title = V(1, T(Name(b), 14, Look.Text, FontWeight.SemiBold, false), Kit.Dim(b.Type, 11.5));
+            var actions = Hz(6, b.CanCraftCount >= count ? Good("ready") : null, Chip("×" + count, Look.AccentSoft, Look.AccentText, 12),
+                Btn("Add", () => inv.AddToShopping(b, 1), BtnKind.Soft), Btn("Remove", () => inv.AddToShopping(b, -1), BtnKind.Ghost));
+            actions.VerticalAlignment = VerticalAlignment.Center;
+            var row = new Tap
             {
-                var meter = Meter(n.Entry.Data.Name, n.Progress, $"{n.Have} / {n.Need}", n.Missing > 0 ? (IBrush)Look.Warn : Look.Good);
-                ToolTip.SetTip(meter, Where(n.Entry));
-                right.Children.Add(meter);
-            }
+                Child = Dock(actions, title), Normal = Look.Surface2, CornerRadius = new CornerRadius(14), Padding = new Thickness(12),
+                BorderThickness = new Thickness(1.5), BorderBrush = on ? Look.Accent : Brushes.Transparent,
+            };
+            row.Click += () => Select(on ? null : key);
+            row.Paint();
+            return row;
+        }
+
+        /// <summary>One material: have / need, how many are short, and where to find it once clicked.</summary>
+        private Control MaterialRow(ShoppingNeed n, int listNeed)
+        {
+            var name = n.Entry.Data.Name;
+            var open = expanded.Contains(name);
+            var enough = n.Missing == 0;
+            var meter = Meter((open ? "▾  " : "▸  ") + name, n.Progress, (enough ? "" : $"{n.Missing} more   ·   ") + $"{n.Have} / {n.Need}", enough ? (IBrush)Look.Good : Look.Warn);
+            var tap = new Tap { Child = meter, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 6), Margin = new Thickness(-8, -6) };
+            tap.Click += () =>
+            {
+                if (!expanded.Remove(name)) expanded.Add(name);
+                Safe(Refresh);
+            };
+            if (!open) return tap;
+
+            var box = new StackPanel { Spacing = 3 };
+            box.Children.Add(T($"You have {n.Have}, you need {n.Need}" + (enough ? "" : $": {n.Missing} more to find"), 12.5, enough ? Look.Good : Look.Warn, FontWeight.SemiBold));
+            if (listNeed > n.Need) box.Children.Add(T($"The whole list needs {listNeed}, shared with your other blueprints", 11.5, Look.Dim));
+            var plain = box.Children.Count;
+            BlueprintCard.AddSources(box, n.Entry, enough);
+            if (box.Children.Count == plain) box.Children.Add(T("No farming notes for this one.", 11.5, Look.Dim));
+            return V(12, tap, Inset(box, 12));
         }
     }
 }

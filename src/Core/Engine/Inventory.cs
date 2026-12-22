@@ -233,10 +233,13 @@ namespace EDEngineer.Outfitting.Engine
             }
         }
 
-        public List<ShoppingNeed> ShoppingNeeds()
+        public List<ShoppingNeed> ShoppingNeeds() => Needs(ShoppingBlueprints());
+
+        /// <summary>The materials these crafts take together, the shortest first.</summary>
+        public static List<ShoppingNeed> Needs(IEnumerable<(Blueprint blueprint, int count)> crafts)
         {
             var needs = new Dictionary<Entry, ShoppingNeed>();
-            foreach (var (b, count) in ShoppingBlueprints())
+            foreach (var (b, count) in crafts)
             foreach (var i in b.Ingredients)
             {
                 if (!needs.TryGetValue(i.Entry, out var n)) needs[i.Entry] = n = new ShoppingNeed { Entry = i.Entry };
