@@ -30,6 +30,10 @@ namespace EDToolbox
         public GalaxyMarker Selected;
         public event Action<GalaxyMarker> MarkerClicked;
         public event Action ViewChanged;
+
+        /// <summary>The ruler: when on, left clicks set its start and end instead of selecting.</summary>
+        public readonly MeasureTool Measure = new MeasureTool();
+        private bool measureDrag;
         /// <summary>Vertical lines from markers down (or up) to the galactic plane, ED-style.</summary>
         public bool Stalks = true;
         public bool ShowGalaxy = true;
@@ -158,8 +162,20 @@ namespace EDToolbox
             dragFrom = last = pt.Position;
             dragged = false;
             rotating = !pt.Properties.IsLeftButtonPressed || (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            measureDrag = false;
             e.Pointer.Capture(this);
             Focus();
+            if (Measure.On && !rotating && !Measure.Live && e.ClickCount == 1)
+            {
+                var hit = MeasureHit(pt.Position);
+                if (hit != null)
+                {
+                    Measure.A = hit;
+                    Measure.B = null;
+                    measureDrag = true;
+                    InvalidateVisual();
+                }
+            }
             if (e.ClickCount == 2 && pt.Properties.IsLeftButtonPressed)
             {
                 var hit = HitTest(pt.Position);
@@ -177,7 +193,7 @@ namespace EDToolbox
             {
                 var d = mouse - last;
                 if (Math.Abs(mouse.X - dragFrom.Value.X) + Math.Abs(mouse.Y - dragFrom.Value.Y) > 3) dragged = true;
-                if (dragged)
+                if (dragged && !measureDrag)
                 {
                     timer.Stop();
                     if (rotating)
@@ -220,6 +236,19 @@ namespace EDToolbox
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
+            if (Measure.On && dragFrom.HasValue)
+            {
+                var p = e.GetPosition(this);
+                if (rotating && !dragged && e.InitialPressMouseButton == MouseButton.Right) Measure.Clear();
+                else if (measureDrag) { if (dragged) Measure.Click(MeasureEndAt(p)); }
+                else if (!rotating && !dragged) Measure.Click(MeasureEndAt(p));
+                dragFrom = null;
+                measureDrag = false;
+                e.Pointer.Capture(null);
+                InvalidateVisual();
+                return;
+            }
+
             if (dragFrom.HasValue && !dragged && !rotating)
             {
                 var hit = HitTest(e.GetPosition(this));
@@ -268,12 +297,56 @@ namespace EDToolbox
                 case Key.Subtract:
                 case Key.OemMinus: dist = Math.Min(250000, dist * 1.25); break;
                 case Key.Home: FitGalaxy(); break;
+                case Key.Escape when Measure.On: Measure.Clear(); break;
                 default: return;
             }
 
             InvalidateVisual();
             ViewChanged?.Invoke();
             e.Handled = true;
+        }
+
+        /// <summary>The marker (or you) under a screen point, for the ruler to snap to.</summary>
+        private GalaxyMarker MeasureHit(Point p)
+        {
+            var hit = HitTest(p);
+            if (Me != null && TryScreen(Me[0], Me[1], Me[2], out var s, out _))
+            {
+                var d = (s.X - p.X) * (s.X - p.X) + (s.Y - p.Y) * (s.Y - p.Y);
+                if (d < 10 * 10 && (hit == null || !TryScreen(hit.X, hit.Y, hit.Z, out var hs, out _) || d < (hs.X - p.X) * (hs.X - p.X) + (hs.Y - p.Y) * (hs.Y - p.Y)))
+                    return MeasureTool.You(Me);
+            }
+
+            return hit;
+        }
+
+        /// <summary>The ruler's loose end: the marker under the pointer, or the point on the grid plane under it.</summary>
+        private GalaxyMarker MeasureEndAt(Point p)
+        {
+            var hit = MeasureHit(p);
+            if (hit != null) return hit;
+            var g = PlanePoint(p);
+            return g.HasValue ? MeasureTool.Point(g.Value.X, g.Value.Y, g.Value.Z) : null;
+        }
+
+        private void DrawMeasure(DrawingContext ctx, double w, double h)
+        {
+            if (!Measure.On) return;
+            GalaxyMarker live = null;
+            if (Measure.A != null && TryScreen(Measure.A.X, Measure.A.Y, Measure.A.Z, out var a, out _))
+            {
+                var end = Measure.B ?? (mouse.X >= 0 && mouse.Y >= 0 ? live = MeasureEndAt(mouse) : null);
+                if (end != null && TryScreen(end.X, end.Y, end.Z, out var b, out _))
+                {
+                    MeasureTool.DrawLine(ctx, a, b, MeasureTool.Distance(Measure.A, end), Measure.B != null, !MeasureTool.IsPoint(end));
+                    if (MeasureTool.NeedsLabel(end)) Label(ctx, end.Name, new Point(b.X + 12, b.Y + 8), 12, MeasureTool.Brush, true);
+                }
+                else MeasureTool.End(ctx, a);
+
+                if (MeasureTool.NeedsLabel(Measure.A)) Label(ctx, Measure.A.Name, new Point(a.X + 12, a.Y + 8), 12, MeasureTool.Brush, true);
+            }
+
+            Measure.DrawCard(ctx, new Size(w, h), JumpRange, live);
         }
 
         private GalaxyMarker HitTest(Point p)
@@ -692,6 +765,8 @@ namespace EDToolbox
                 ctx.DrawText(a, new Point(at.X + 8, at.Y + 5));
                 if (b != null) ctx.DrawText(b, new Point(at.X + 8, at.Y + 5 + a.Height));
             }
+
+            DrawMeasure(ctx, w, h);
 
             // 8. readouts
             var light = new SolidColorBrush(Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF));
