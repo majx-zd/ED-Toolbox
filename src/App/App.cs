@@ -186,6 +186,7 @@ namespace EDToolbox
             ContactsTracker.Instance.Start();
             PickupTracker.Instance.Start();
             LiveJournal.Instance.Start(() => JournalFolder);
+            DepositHotkey.Start();
             RoadToRiches.Start();
             Inventory.Instance.Start(JournalFolder);
             FleetData.Instance.Start(() => JournalFolder);

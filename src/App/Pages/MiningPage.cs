@@ -30,6 +30,7 @@ namespace EDToolbox
         private readonly TextBlock tProspected = Big("0"), tMined = Big("0"), tDepleted = Big("0"), tTons = Big("0"), tRate = Big("0");
         private readonly StackPanel rocks = new StackPanel { Spacing = 8 };
         private readonly StackPanel refined = new StackPanel { Spacing = 10 };
+        private readonly StackPanel deposits = new StackPanel { Spacing = 6 };
         private readonly Dictionary<string, (CheckBox on, TextBox min)> editors = new Dictionary<string, (CheckBox, TextBox)>();
         private string subtitle = "Not mining";
 
@@ -59,11 +60,16 @@ namespace EDToolbox
                 ((Control)((StackPanel)((DockPanel)targets.Children[targets.Children.Count - 1]).Children[0]).Children[0]).VerticalAlignment = VerticalAlignment.Center;
             }
 
-            var right = V(18, Card(V(12, CardHeader("Refined this session"), refined)), Card(V(12, CardHeader("What I'm mining", "Targets drive the MINE / LOW / SKIP advice. Cores of a target always count."), targets)));
+            var markBtn = Btn("📍 Mark deposit here", () =>
+            {
+                if (!DepositHotkey.MarkHere()) deposits.Children.Insert(0, Kit.Dim("No position yet: be on a planet surface (Rhino, on foot or landed)."));
+            }, BtnKind.Soft, $"Saves the spot under you now. In game: {DepositHotkey.Label}");
+            var depositsCard = Card(V(12, CardHeader("Rhino deposits", $"Spots you refined at in the SRV are saved by themselves; {DepositHotkey.Label} marks one by hand. The overlay radar guides you back to them.", markBtn), deposits));
+            var right = V(18, depositsCard, Card(V(12, CardHeader("Refined this session"), refined)), Card(V(12, CardHeader("What I'm mining", "Targets drive the MINE / LOW / SKIP advice. Cores of a target always count."), targets)));
             var body = Cols("2*,*", 18, left, right);
             body.VerticalAlignment = VerticalAlignment.Top;
             Content = Scroll(V(18, OverlayManager.Controls(OverlayContent.MiningId, "mining advice and depleted rocks"), body, new Border { Height = 6 }));
-            Live(Refresh, f => LiveJournal.Instance.Changed += f);
+            Live(Refresh, f => LiveJournal.Instance.Changed += f, f => SurfaceDeposits.Instance.Changed += f);
         }
 
         private void SaveTargets()
@@ -98,6 +104,7 @@ namespace EDToolbox
             subtitle = m != null ? $"Mining at {m.Location ?? lj.System.Name}   ·   since {m.Start.ToLocalTime():t}" : (lj.System.Name ?? "Waiting for the game") + "   ·   not mining right now";
             NotifyHeader();
 
+            FillDeposits();
             last.Children.Clear();
             rocks.Children.Clear();
             refined.Children.Clear();
@@ -157,6 +164,33 @@ namespace EDToolbox
                 var left = V(1, Hz(8, T("#" + a.Index, 13, Look.Faint, FontWeight.SemiBold, false), T(verdict, 13, good ? Look.Good : Look.Dim, FontWeight.SemiBold, false), T(a.Content, 12, Look.Dim, FontWeight.Normal, false)),
                     T(a.Summary + (string.IsNullOrEmpty(a.Motherlode) ? "" : "  ·  core " + a.Motherlode), 12, Look.Dim, FontWeight.Normal, false));
                 rocks.Children.Add(Inset(Dock(right, left), 12));
+            }
+        }
+
+        /// <summary>Saved Rhino spots: on this body when you're on one, else the latest anywhere.</summary>
+        private void FillDeposits()
+        {
+            var lj = LiveJournal.Instance;
+            StatusInfo st;
+            lock (lj.Sync) st = lj.Status;
+            var body = st?.HasPosition == true ? st.BodyName ?? lj.CurrentBody : null;
+            var list = body != null ? SurfaceDeposits.Instance.On(body) : SurfaceDeposits.Instance.All().Take(8).ToList();
+            deposits.Children.Clear();
+            if (list.Count == 0)
+            {
+                deposits.Children.Add(Kit.Dim(body != null ? "None on this body yet." : "None saved yet. Drill a deposit in the Rhino, or park on one and press " + DepositHotkey.Label + "."));
+                return;
+            }
+
+            var radius = st?.PlanetRadius ?? 0;
+            foreach (var d in list)
+            {
+                var spot = d;
+                var dist = body != null && radius > 0 ? LiveJournal.Distance(st.Latitude.Value, st.Longitude.Value, d.Lat, d.Lon, radius) : (double?)null;
+                var title = dist.HasValue ? LiveJournal.FormatDistance(dist.Value) + " away" : d.Body;
+                var info = (string.IsNullOrEmpty(d.Summary) ? "" : d.Summary + "  ·  ") + $"{d.Lat:0.00000}, {d.Lon:0.00000}  ·  {d.LastUsed:g}";
+                var del = Btn("✕", () => SurfaceDeposits.Instance.Remove(spot), BtnKind.Ghost, "Forget this spot");
+                deposits.Children.Add(Inset(Dock(del, V(1, T((d.Manual && d.RefinedTotal == 0 ? "📍 " : "⛏ ") + title, 13, Look.Text, FontWeight.SemiBold, false), T(info, 11.5, Look.Dim, FontWeight.Normal, true))), 10));
             }
         }
     }

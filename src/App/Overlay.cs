@@ -197,6 +197,8 @@ namespace EDToolbox
                 else if (ticks % 5 == 0 && OverlayContent.ItemsFor(id, Config).Contains("target.bounties") && OverlayContent.BountyKillRecent(120)) Changed();
                 // refinery: "+1 t" flash and "x s ago" tick while mining
                 else if (OverlayContent.ItemsFor(id, Config).Contains("mining.refinery") && OverlayContent.RefineryTicking(ticks)) Changed();
+                // the "deposit marked" flash goes away after a few seconds
+                else if (OverlayContent.ItemsFor(id, Config).Contains("mining.rhino") && (DateTime.UtcNow - OverlayContent.LastDepositMark).TotalSeconds < 7) Changed();
             };
             Opened += (s, e) => HookForeground();
             Closed += (s, e) =>
@@ -954,6 +956,7 @@ namespace EDToolbox
             new Block { Key = "compass.strip", Owner = CompassId, Name = "Compass", Description = "heading tape with degrees (near a planet, outside supercruise), gold marks for nearby places", Draw = p => Compass(p) },
             new Block { Key = "mining.cargo", Owner = MiningId, Name = "Cargo hold", Description = "tons used, free and total capacity, limpets left, with a fill bar", Draw = p => MiningCargo(p) },
             new Block { Key = "mining.refinery", Owner = MiningId, Name = "Refinery", Description = "each ton as it's refined, refining speed, what went in the hold lately, time until the hold is full, cargo scoop open/closed. The game doesn't report how full the refinery bins are, so those aren't shown", Draw = p => Refinery(p) },
+            new Block { Key = "mining.rhino", Owner = MiningId, Name = "Rhino deposit radar", Description = "in the SRV: a top-down radar with the Rhino in the middle and the deposit as a cross-hair, metres ahead/behind and left/right, and the way back to the ship. The game doesn't say where deposits are, so a spot is saved when you refine there or press Ctrl+Alt+M over it", Draw = p => RhinoRadar(p) },
             new Block { Key = "pickups.toast", Owner = PickupsId, Name = "Pickup toasts", Description = "what you just collected, for a few seconds, with what you now have", Draw = p => PickupToasts(p) },
             // extras: can go on any overlay
             new Block { Key = "x.location", Name = "Location", Description = "system, body or station you're at", Draw = XLocation },
@@ -975,7 +978,7 @@ namespace EDToolbox
             [ContactsId] = new[] { "contacts.ships", "contacts.signals" },
             [ExploreId] = new[] { "explore.next", "explore.summary", "explore.carried", "explore.bodies" },
             [SrvId] = new[] { "srv.scan", "srv.bio", "srv.poi" },
-            [MiningId] = new[] { "mining.last", "mining.cargo", "mining.refinery", "mining.session", "mining.refined" },
+            [MiningId] = new[] { "mining.rhino", "mining.last", "mining.cargo", "mining.refinery", "mining.session", "mining.refined" },
             [PickupsId] = new[] { "pickups.toast" },
             [CollectedId] = new[] { "pickups.session" },
             [CompassId] = new[] { "compass.strip" }
@@ -2058,6 +2061,97 @@ namespace EDToolbox
             var recent = log.Where(r => now - r.Time < TimeSpan.FromMinutes(10)).GroupBy(r => r.Name).OrderByDescending(g => g.Count()).Take(4).ToList();
             foreach (var g in recent) p.Children.Add(Row($"   +{g.Count()} t {g.Key}", $"{Held(g.First())} t in hold", Ink, Dim, 12.5));
             if (recent.Count == 0) p.Children.Add(Line("idle for 10+ min", 12, Gold));
+        }
+
+        // ------------------------------------------------------------------ mining: Rhino deposit radar
+
+        /// <summary>When the Ctrl+Alt+M hotkey last marked a deposit (for the "marked" flash).</summary>
+        public static DateTime LastDepositMark { get; set; }
+
+        /// <summary>
+        /// Parking the Rhino on a surface deposit. Elite writes the SRV's latitude, longitude and heading to Status.json,
+        /// but never where a deposit is, so the radar points at spots you mined before (saved by themselves the moment
+        /// something is refined in the SRV) or marked with Ctrl+Alt+M. Shown only while you're in the SRV.
+        /// </summary>
+        public static void RhinoRadar(StackPanel p)
+        {
+            var lj = LiveJournal.Instance;
+            StatusInfo st;
+            string sysName;
+            lock (lj.Sync)
+            {
+                st = lj.Status;
+                sysName = lj.System?.Name;
+            }
+
+            var radar = new DepositRadar { Margin = new Thickness(0, 2, 0, 2), HorizontalAlignment = HorizontalAlignment.Left };
+            var lines = new List<Control>();
+            if (st != null && st.InSrv && st.HasPosition && (st.PlanetRadius ?? 0) > 0)
+            {
+                var body = st.BodyName ?? lj.CurrentBody;
+                var radius = st.PlanetRadius.Value;
+                var heading = st.Heading ?? 0;
+                radar.Heading = heading;
+                var here = (lat: st.Latitude.Value, lon: st.Longitude.Value);
+                var spots = SurfaceDeposits.Instance.On(body)
+                    .Select(s => (s, d: LiveJournal.Distance(here.lat, here.lon, s.Lat, s.Lon, radius), b: LiveJournal.Bearing(here.lat, here.lon, s.Lat, s.Lon)))
+                    .OrderBy(x => x.d).ToList();
+                var ship = SurfaceDeposits.Instance.ShipOn(body);
+                foreach (var x in spots.Skip(1).Take(12)) radar.Marks.Add((x.b, x.d, DepositRadar.Kind.Other));
+                if (spots.Count > 0) radar.Marks.Add((spots[0].b, spots[0].d, DepositRadar.Kind.Deposit));
+                double shipD = 0, shipB = 0;
+                if (ship != null)
+                {
+                    shipD = LiveJournal.Distance(here.lat, here.lon, ship.Lat, ship.Lon, radius);
+                    shipB = LiveJournal.Bearing(here.lat, here.lon, ship.Lat, ship.Lon);
+                    if (shipD > 3) radar.Marks.Add((shipB, shipD, DepositRadar.Kind.Ship));
+                }
+
+                if (spots.Count > 0)
+                {
+                    var (s, d, b) = spots[0];
+                    lines.Add(DepositGuide(d, CompassStrip.Relative(b, heading), radar.OnSpot));
+                    var what = s.Summary;
+                    lines.Add(Line((spots.Count > 1 ? $"nearest of {spots.Count} spots here" : "deposit") + (string.IsNullOrEmpty(what) ? "" : "  ·  " + what), 11.5, Dim));
+                }
+                else lines.Add(Line("No deposit saved on this body yet. Park on one and press Ctrl+Alt+M, or just start drilling: the spot is saved with the first ton refined.", 12, Dim));
+
+                if (ship != null && shipD > 3) lines.Add(Line($"ship: {LiveJournal.FormatDistance(shipD)}  {Arrow(shipB - heading)}  {shipB:0}°", 12, radar.Ship));
+            }
+            else if (sample)
+            {
+                radar.Heading = 20;
+                radar.Marks.Add((52, 6.5, DepositRadar.Kind.Deposit));
+                radar.Marks.Add((300, 14, DepositRadar.Kind.Other));
+                radar.Marks.Add((200, 450, DepositRadar.Kind.Ship));
+                lines.Add(DepositGuide(6.5, 32, radar.OnSpot));
+                lines.Add(Line("deposit  ·  6 t Platinum", 11.5, Dim));
+                lines.Add(Line("ship: 450 m  ↓  200°", 12, radar.Ship));
+            }
+            else return;
+
+            p.Children.Add(Header("Rhino · deposit"));
+            if ((DateTime.UtcNow - LastDepositMark).TotalSeconds < 5) p.Children.Add(Line("📍 Deposit marked here", 15, Good, true));
+            p.Children.Add(radar);
+            foreach (var l in lines) p.Children.Add(l);
+        }
+
+        /// <summary>"3.2 m ahead · 1.1 m left" close in, distance and a turn arrow further out, "ON THE DEPOSIT" when there.</summary>
+        private static Control DepositGuide(double metres, double relative, double onSpot)
+        {
+            if (metres <= onSpot) return Line("● ON THE DEPOSIT", 20, Good, true);
+            var a = relative * Math.PI / 180;
+            if (metres <= 40)
+            {
+                var ahead = Math.Cos(a) * metres;
+                var side = Math.Sin(a) * metres;
+                var fwd = Math.Abs(ahead) < 0.3 ? "" : $"{Math.Abs(ahead):0.0} m {(ahead >= 0 ? "ahead" : "behind")}";
+                var lr = Math.Abs(side) < 0.3 ? "" : $"{Math.Abs(side):0.0} m {(side >= 0 ? "right" : "left")}";
+                return Line(string.Join("  ·  ", new[] { fwd, lr }.Where(x => x.Length > 0)), 18, Gold, true);
+            }
+
+            var turn = Math.Abs(relative) < 8 ? "straight ahead" : $"turn {Math.Abs(relative):0}° {(relative > 0 ? "right" : "left")}";
+            return Line($"{LiveJournal.FormatDistance(metres)}  {Arrow(relative)}  {turn}", 18, Gold, true);
         }
     }
 }

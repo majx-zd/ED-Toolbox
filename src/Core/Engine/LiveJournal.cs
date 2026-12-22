@@ -723,7 +723,7 @@ namespace EDEngineer.Outfitting.Engine
         private static readonly string[] HandledEvents =
         {
             "Commander", "LoadGame", "Loadout", "Location", "FSDJump", "CarrierJump", "FSSDiscoveryScan", "FSSAllBodiesFound", "Scan", "ScanBaryCentre",
-            "FSSBodySignals", "SAASignalsFound", "SAAScanComplete", "ApproachBody", "Touchdown", "Disembark", "Liftoff", "LeaveBody", "ScanOrganic",
+            "FSSBodySignals", "SAASignalsFound", "SAAScanComplete", "ApproachBody", "Touchdown", "LaunchSRV", "Disembark", "Liftoff", "LeaveBody", "ScanOrganic",
             "SellOrganicData", "Died", "Resurrect", "CodexEntry", "ApproachSettlement", "Docked", "Undocked", "Cargo",
             "ColonisationConstructionDepot", "ColonisationContribution", "SellExplorationData", "MultiSellExplorationData",
             "ProspectedAsteroid", "MiningRefined", "AsteroidCracked", "LaunchDrone", "SupercruiseEntry", "SupercruiseExit", "Shutdown", "FSDTarget", "NavRoute", "NavRouteClear", "ShipTargeted",
@@ -1352,6 +1352,14 @@ namespace EDEngineer.Outfitting.Engine
                     case "Liftoff":
                         CurrentBody = Str(e["Body"]) ?? CurrentBody;
                         CurrentBodyId = (int?)e["BodyID"] ?? CurrentBodyId;
+                        // where the ship is parked, for the Rhino deposit radar's "back to the ship"
+                        if (name == "Touchdown" && BoolOf(e["PlayerControlled"]) != false && Dbl(e["Latitude"]) is double tlat && Dbl(e["Longitude"]) is double tlon && IsLive(e))
+                            SurfaceDeposits.Instance.SetShip(Str(e["StarSystem"]) ?? System?.Name, Str(e["Body"]), tlat, tlon);
+                        break;
+                    case "LaunchSRV":
+                        // Status.json still holds the ship's position when the SRV drops out of it
+                        if (IsLive(e) && Status.HasPosition && Status.BodyName != null)
+                            SurfaceDeposits.Instance.SetShip(System?.Name, Status.BodyName, Status.Latitude.Value, Status.Longitude.Value);
                         break;
                     case "Disembark":
                         if (BoolOf(e["OnPlanet"]) == true && (int?)e["BodyID"] is int dbid)
@@ -1430,6 +1438,9 @@ namespace EDEngineer.Outfitting.Engine
                             var type = Str(e["Type_Localised"]) ?? CommodityKey(Str(e["Type"]));
                             if (type == null) break;
                             m.Refined[type] = (m.Refined.TryGetValue(type, out var c) ? c : 0) + 1;
+                            // Rhino surface mining: remember where the SRV stood while it refined (the game never logs deposit positions)
+                            if (IsLive(e) && Status.InSrv && Status.HasPosition && (Status.PlanetRadius ?? 0) > 0)
+                                SurfaceDeposits.Instance.Refined(System?.Name, Status.BodyName ?? CurrentBody, Status.Latitude.Value, Status.Longitude.Value, Status.PlanetRadius.Value, type);
                             m.RefineLog.Add(new RefineEvent { Time = ((DateTime?)e["timestamp"] ?? DateTime.UtcNow).ToUniversalTime(), Key = CommodityKey(Str(e["Type"])), Name = type });
                             if (m.Last != null && (m.LastActivity - m.Last.Last).TotalMinutes < 15) m.Last.Refined[type] = (m.Last.Refined.TryGetValue(type, out var c2) ? c2 : 0) + 1;
                             break;
@@ -1702,6 +1713,14 @@ namespace EDEngineer.Outfitting.Engine
             var a = Dbl(e["SemiMajorAxis"]);
             if (!a.HasValue) return;
             set(a / 149_597_870_700.0, Dbl(e["Eccentricity"]), Dbl(e["OrbitalInclination"]), Dbl(e["Periapsis"]), Dbl(e["AscendingNode"]), Dbl(e["MeanAnomaly"]), (DateTime?)e["timestamp"]);
+        }
+
+        /// <summary>An event happening now (not history being read back), so Status.json describes the same moment.</summary>
+        private bool IsLive(JObject e)
+        {
+            if (backfilling) return false;
+            var t = (DateTime?)e["timestamp"];
+            return t.HasValue && Math.Abs((DateTime.UtcNow - t.Value.ToUniversalTime()).TotalSeconds) < 120;
         }
 
         private void ApplyOrganic(JObject e)
