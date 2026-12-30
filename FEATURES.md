@@ -22,7 +22,7 @@ A companion app for **Elite Dangerous** (Horizons & Odyssey), the successor to t
   - Default grouping by type and grade, and other groupings
 - **Blueprints:**
   - Group by type, engineer, unlocked, requirements, have/need materials, or grade
-  - A shopping list, with "Shopping list +"
+  - A shopping list, with "Shopping list +" on every blueprint; click a blueprint for its have / need, and a material for where to find it
 - **Engineers:**
   - Unlock steps with guides, reputation, who introduces whom, and an unlock tree
   - Pin a blueprint up to any grade (G1–G5) plus an experimental effect, and see the total materials with have/missing on hover

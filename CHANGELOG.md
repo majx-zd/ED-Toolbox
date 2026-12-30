@@ -3,6 +3,8 @@
 All notable changes to ED Toolbox 2. Newest first.
 
 ## Unreleased
+- **Shopping list shows what each blueprint needs**: click a blueprint on the list to see its materials with have / need and how many are short; "Whole list" goes back to the total. Click any material for where to find it: how it's found, the nearest known places (click to show on the galaxy map, or copy the name) and your carrier's bartender.
+- **"Shopping list +" is no longer covered**: the details popup on the Blueprints page now opens only from the blueprint's name, below it, so you can add one blueprint several times, or many different ones, without it getting in the way.
 - **New: 3D galaxy map** (Galaxy map → "3D galaxy map ⧉"): the galaxy in its own window that you can turn, move and zoom, with your systems, route, bookmarks, friends and the other map layers. It has its own layer filters, separate from the 2D map. The star cloud is a drawn Milky Way, not real star positions.
 - **New: Measure** ("📏 Measure" on the Galaxy map and in the 3D galaxy map): click two systems to see the real 3D distance in ly, the X / Y / Z difference, the flat distance and about how many jumps it is for your ship. Esc or right click clears it.
 - **New: Bubble edge layer** on the Galaxy map (off by default): a circle 200 ly around Sol, the usual size given for the Bubble, and how far inside or outside it you are.
